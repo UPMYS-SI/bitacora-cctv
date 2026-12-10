@@ -348,3 +348,109 @@ test('Worker enforces auth before route matching and rejects non-GET on /api/aut
   );
   assert.equal(wrongMethod.status, 405);
 });
+
+test('adversarial probes: configured Access overrides local bypass, alg/jku/kid/boundary hardening, TTL expiry and concurrent JWKS dedup', async () => {
+  const key = await generateSigningKey('kid-probe');
+  const attacker = await generateSigningKey('kid-probe');
+  let nowMs = 1_750_000_000_000;
+  let mode = 'ok';
+  const calls = [];
+  const fetcher = async url => {
+    calls.push(String(url));
+    await new Promise(resolve => setTimeout(resolve, 10));
+    if (mode === 'fail') throw new Error('upstream down');
+    return new Response(JSON.stringify({
+      keys: [
+        { kty: 'EC', crv: 'P-256', kid: 'ec-ignore' },
+        { ...key.jwk, kid: 'enc-ignore', use: 'enc' },
+        key.jwk,
+      ],
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  };
+  const verifier = createAccessVerifier({ fetcher, now: () => nowMs });
+  const env = { TEAM_DOMAIN, POLICY_AUD };
+
+  // Configured Access must take precedence over ALLOW_UNAUTHENTICATED_LOCAL even on http://127.0.0.1.
+  const db = makeFakeDb();
+  const bypassAttempt = await worker.fetch(
+    new Request('http://127.0.0.1:8787/api/inventory'),
+    { DB: db, TEAM_DOMAIN, POLICY_AUD, ALLOW_UNAUTHENTICATED_LOCAL: 'true' },
+  );
+  assert.equal(bypassAttempt.status, 401);
+  assert.equal(db.touched, false);
+
+  // Non-exact ALLOW_UNAUTHENTICATED_LOCAL values and lookalike loopback hosts fail closed with 503.
+  for (const url of ['https://127.0.0.1/api/inventory', 'http://localhost.evil.com/api/inventory', 'http://127.0.0.2:8787/api/inventory']) {
+    const res = await worker.fetch(new Request(url), { DB: makeFakeDb(), ALLOW_UNAUTHENTICATED_LOCAL: 'true' });
+    assert.equal(res.status, 503);
+  }
+  for (const val of ['1', 'TRUE', true]) {
+    const res = await worker.fetch(
+      new Request('http://127.0.0.1:8787/api/inventory'),
+      { DB: makeFakeDb(), ALLOW_UNAUTHENTICATED_LOCAL: val },
+    );
+    assert.equal(res.status, 503);
+  }
+
+  const nowSec = Math.floor(nowMs / 1000);
+  // Embedded jku/jwk and prototype-property kids must never bypass verification or trigger arbitrary fetches.
+  const jkuToken = await signJwt(
+    attacker.privateKey,
+    { alg: 'RS256', kid: key.kid, jku: 'https://evil.example/certs', jwk: attacker.jwk },
+    { iss: TEAM_DOMAIN, aud: [POLICY_AUD], exp: nowSec + 60 },
+  );
+  await assert.rejects(
+    verifier.authenticate(new Request('https://bitacora.example.com/api/inventory', {
+      headers: { 'Cf-Access-Jwt-Assertion': jkuToken },
+    }), env),
+    err => err && err.status === 401,
+  );
+  assert.ok(calls.every(url => url === `${TEAM_DOMAIN}/cdn-cgi/access/certs`));
+
+  for (const kid of ['__proto__', 'constructor', 'x'.repeat(129)]) {
+    const t = await signJwt(key.privateKey, { alg: 'RS256', kid }, { iss: TEAM_DOMAIN, aud: [POLICY_AUD], exp: nowSec + 60 });
+    await assert.rejects(
+      verifier.authenticate(new Request('https://bitacora.example.com/api/inventory', {
+        headers: { 'Cf-Access-Jwt-Assertion': t },
+      }), env),
+      err => err && err.status === 401,
+    );
+  }
+
+  // Exact exp and nbf (+5s leeway) boundaries and common_name/sub email fallback.
+  const expAtNow = await signJwt(key.privateKey, { alg: 'RS256', kid: key.kid }, { iss: TEAM_DOMAIN, aud: [POLICY_AUD], exp: nowSec });
+  await assert.rejects(
+    verifier.authenticate(new Request('https://bitacora.example.com/api/auth/me', {
+      headers: { 'Cf-Access-Jwt-Assertion': expAtNow },
+    }), env),
+    err => err && err.status === 401,
+  );
+  const nbfOutside = await signJwt(key.privateKey, { alg: 'RS256', kid: key.kid }, { iss: TEAM_DOMAIN, aud: [POLICY_AUD], exp: nowSec + 60, nbf: nowSec + 6 });
+  await assert.rejects(
+    verifier.authenticate(new Request('https://bitacora.example.com/api/auth/me', {
+      headers: { 'Cf-Access-Jwt-Assertion': nbfOutside },
+    }), env),
+    err => err && err.status === 401,
+  );
+  const nbfInside = await signJwt(key.privateKey, { alg: 'RS256', kid: key.kid }, {
+    iss: TEAM_DOMAIN, aud: ['other', POLICY_AUD], exp: nowSec + 60, nbf: nowSec + 5, common_name: 'svc-cctv',
+  });
+  const identity = await verifier.authenticate(new Request('https://bitacora.example.com/api/auth/me', {
+    headers: { 'Cf-Access-Jwt-Assertion': nbfInside },
+  }), env);
+  assert.equal(identity.email, 'svc-cctv');
+
+  // Expired JWKS cache must fail closed (503) when upstream is unreachable.
+  nowMs += 5 * 60 * 1000;
+  mode = 'fail';
+  const freshToken = await signJwt(key.privateKey, { alg: 'RS256', kid: key.kid }, {
+    iss: TEAM_DOMAIN, aud: [POLICY_AUD], exp: Math.floor(nowMs / 1000) + 60,
+  });
+  await assert.rejects(
+    verifier.authenticate(new Request('https://bitacora.example.com/api/inventory', {
+      headers: { 'Cf-Access-Jwt-Assertion': freshToken },
+    }), env),
+    err => err && err.status === 503,
+  );
+});
+

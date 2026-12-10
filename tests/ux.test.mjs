@@ -839,3 +839,22 @@ test('access screen recovers expired, forbidden and misconfigured sessions witho
     assert.doesNotMatch(appSource, /\d+%/);
   });
 });
+
+test('regression probe: mobile sidebar drawer shows account and logout even when desktop sidebar is collapsed', async () => {
+  await withServer(async load => {
+    const { default: Sidebar } = await load('/src/components/Sidebar.jsx');
+    const mobileAccess = render(React.createElement(Sidebar, {
+      ...sidebarProps, collapsed: true, mobileOpen: true, authUser: accessIdentity,
+    }));
+    assert.match(mobileAccess, /role="dialog"[^>]*aria-label="Navegación principal móvil"[\s\S]*operador@institucion\.gob[\s\S]*href="\/cdn-cgi\/access\/logout"[\s\S]*Cerrar sesión/);
+    assert.doesNotMatch(mobileAccess, /\d+%/);
+
+    const mobileLocal = render(React.createElement(Sidebar, {
+      ...sidebarProps, collapsed: true, mobileOpen: true,
+      authUser: { authenticated: true, mode: 'local-dev', email: 'desarrollo@local', logoutUrl: null },
+    }));
+    assert.match(mobileLocal, /role="dialog"[\s\S]*desarrollo@local[\s\S]*Modo local/);
+    assert.doesNotMatch(mobileLocal, /\/cdn-cgi\/access\/logout/);
+  });
+});
+
