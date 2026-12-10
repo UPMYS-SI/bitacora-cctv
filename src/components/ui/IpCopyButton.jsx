@@ -8,23 +8,35 @@ const COPIED_RECOVERY_MS = 1600;
 export default function IpCopyButton({ ip, emptyFallback = null, onCopied = null }) {
   const [copied, setCopied] = useState(false);
   const timer = useRef(null);
+  const mounted = useRef(true);
 
-  useEffect(() => () => {
-    if (timer.current) clearTimeout(timer.current);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      if (timer.current) clearTimeout(timer.current);
+    };
   }, []);
 
   if (!ip) return emptyFallback;
 
   async function copy() {
-    try {
-      await navigator.clipboard?.writeText(ip);
-    } catch {
-      // Clipboard access is optional: the IP remains visible for manual copying.
+    if (typeof navigator === 'undefined' || typeof navigator.clipboard?.writeText !== 'function') {
+      return;
     }
+    try {
+      await navigator.clipboard.writeText(ip);
+    } catch {
+      // Clipboard access failed or was denied: leave the IP visible without false confirmation.
+      return;
+    }
+    if (!mounted.current) return;
     setCopied(true);
     onCopied?.(ip);
     if (timer.current) clearTimeout(timer.current);
-    timer.current = setTimeout(() => setCopied(false), COPIED_RECOVERY_MS);
+    timer.current = setTimeout(() => {
+      if (mounted.current) setCopied(false);
+    }, COPIED_RECOVERY_MS);
   }
 
   return (

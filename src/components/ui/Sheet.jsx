@@ -25,7 +25,8 @@ export default function Sheet({
     if (!open || typeof document === 'undefined') return undefined;
     const previousFocus = document.activeElement;
     const frame = requestAnimationFrame(() => {
-      const target = panelRef.current?.querySelector('[data-sheet-autofocus], input:not([type="hidden"]):not(:disabled), select:not(:disabled), textarea:not(:disabled)');
+      const target = panelRef.current?.querySelector('[data-sheet-autofocus]:not(:disabled)')
+        || panelRef.current?.querySelector('input:not([type="hidden"]):not(:disabled), select:not(:disabled), textarea:not(:disabled)');
       if (target && typeof target.focus === 'function') target.focus();
       else panelRef.current?.focus();
     });

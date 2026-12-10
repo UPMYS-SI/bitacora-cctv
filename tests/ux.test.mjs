@@ -700,3 +700,36 @@ test('regression probes: print isolation, tooltip clipping, modal focus stabilit
   });
 });
 
+test('regression probes: IpCopyButton clipboard/unmount guards, Tooltip DOM stability for DropdownMenu Escape focus, and Sheet autofocus priority', async () => {
+  await withServer(async load => {
+    // R3-001: Tooltip must keep the same wrapper element when disabled toggles so DropdownMenu Escape focus is not dropped by remounting the trigger.
+    const { default: Tooltip } = await load('/src/components/ui/Tooltip.jsx');
+    const enabledHtml = render(React.createElement(
+      Tooltip,
+      { content: 'Más acciones', disabled: false },
+      React.createElement('button', { type: 'button' }, 'Abrir'),
+    ));
+    const disabledHtml = render(React.createElement(
+      Tooltip,
+      { content: 'Más acciones', disabled: true },
+      React.createElement('button', { type: 'button' }, 'Abrir'),
+    ));
+    assert.match(enabledHtml, /^<span class="ui-tooltip-wrap" aria-describedby="[^"]+">/, 'enabled Tooltip wraps children with aria-describedby');
+    assert.match(enabledHtml, /role="tooltip"/, 'enabled Tooltip renders tooltip bubble');
+    assert.match(disabledHtml, /^<span class="ui-tooltip-wrap">/, 'disabled Tooltip keeps stable wrapper span without aria-describedby');
+    assert.doesNotMatch(disabledHtml, /role="tooltip"/, 'disabled Tooltip omits tooltip bubble');
+    assert.doesNotMatch(disabledHtml, /aria-describedby=/, 'disabled Tooltip omits aria-describedby');
+
+    // R2-001 & R3-002: IpCopyButton must verify clipboard API, bail on write failure, and guard async completion against unmount.
+    const ipSrc = await sourceFile('components/ui/IpCopyButton.jsx');
+    assert.match(ipSrc, /typeof navigator\.clipboard\?\.writeText !== 'function'/, 'IpCopyButton checks clipboard writeText availability before copying');
+    assert.match(ipSrc, /catch\s*\{[\s\S]*?return;/, 'IpCopyButton returns without false Copiada feedback when clipboard write fails');
+    assert.match(ipSrc, /mounted\.current\s*=\s*false/, 'IpCopyButton marks unmount in cleanup');
+    assert.match(ipSrc, /if\s*\(!mounted\.current\)\s*return;/, 'IpCopyButton guards post-await state and callback against unmount');
+
+    // R3-003: Sheet must prioritize [data-sheet-autofocus] ahead of earlier inputs/selects rather than relying on DOM order in a single selector.
+    const sheetSrc = await sourceFile('components/ui/Sheet.jsx');
+    assert.doesNotMatch(sheetSrc, /querySelector\('\[data-sheet-autofocus\],\s*input:/, 'Sheet must not combine autofocus and fallback inputs in one DOM-order querySelector');
+    assert.match(sheetSrc, /querySelector\('\[data-sheet-autofocus\](?::not\(:disabled\))?'\)\s*\|\|\s*panelRef\.current\?\.querySelector\('/, 'Sheet queries [data-sheet-autofocus] first before falling back to generic controls');
+  });
+});
