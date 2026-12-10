@@ -19,6 +19,7 @@
     "deploy": "npm run build && wrangler deploy"
   },
   "dependencies": {
+    "lucide-react": "^1.89.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },
