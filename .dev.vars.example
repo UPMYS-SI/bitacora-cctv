@@ -1,0 +1,14 @@
+# Local development variables for `wrangler dev` (npm run preview).
+# Copy this file to `.dev.vars` (git-ignored) before starting the local server.
+
+# Local loopback dev mode: lets http://127.0.0.1:8787 and http://localhost:8787
+# work without Cloudflare Access. It only applies to http:// loopback hosts,
+# never to https:// or a public hostname, and must stay unset in production.
+ALLOW_UNAUTHENTICATED_LOCAL=true
+LOCAL_DEV_USER_EMAIL=desarrollo@local
+
+# Cloudflare Access (Zero Trust) production configuration.
+# Leave both unset for local work: the Worker is fail-closed (503) without them.
+# Uncomment and fill in only to exercise real Access JWT verification locally.
+# TEAM_DOMAIN=https://<your-team-name>.cloudflareaccess.com
+# POLICY_AUD=<your-application-audience-tag>

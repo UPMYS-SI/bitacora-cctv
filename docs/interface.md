@@ -16,6 +16,28 @@ La aplicación mantiene cuatro secciones en el menú lateral —**Revisión del 
 
 Las acciones destructivas o irreversibles (validar una revisión, fallar un NVR completo, descartar inventario, eliminar edificios/NVRs con cámaras) piden confirmación explícita en un diálogo accesible con título, descripción y foco en el botón de confirmación.
 
+## Cuenta y sesión
+
+El acceso está protegido por **Cloudflare Access**: la API responde solo con un JWT válido y la interfaz consulta la identidad actual en `GET /api/auth/me`.
+
+- **Indicador de cuenta autenticada**: el pie de la barra lateral muestra el correo verificado por el servidor, separado del campo declarado **Responsable**. Si el token no incluye correo, se usa el nombre de usuario (`common_name`/`sub`); si tampoco existe, se muestra **Sesión activa** sin bloquear la captura.
+- **Cerrar sesión**: enlace a `/cdn-cgi/access/logout`, que termina la sesión de Access. En estado expandido se muestra como enlace con la etiqueta **Cerrar sesión**; en estado colapsado, como botón de icono con tooltip y nombre accesible equivalente. En el modo local loopback (`logoutUrl` nulo) el control no aparece.
+- Las peticiones al mismo origen usan `credentials: 'same-origin'` para conservar la cookie de Access. El encabezado `Cf-Access-Jwt-Assertion` lo agrega Cloudflare: la interfaz nunca lo construye, lo lee ni lo almacena.
+
+### Sesión bloqueada, expirada o no autorizada
+
+Cuando la API responde `401`, `403` o `503`, la interfaz sustituye la superficie de trabajo por una pantalla de acceso que explica el motivo con el mensaje neutro del servidor y ofrece una acción de recuperación:
+
+| HTTP | Situación | Recuperación |
+| --- | --- | --- |
+| `401` | Sesión ausente, inválida o expirada | Volver a iniciar sesión con Cloudflare Access y reintentar la carga |
+| `403` | Cuenta autenticada sin autorización para esta aplicación | Cerrar sesión con `/cdn-cgi/access/logout` e ingresar con una cuenta autorizada |
+| `503` | Autenticación sin configurar en el servidor o llaves de Access ilegibles | Reintentar la solicitud; si persiste, avisar a quien administra el despliegue |
+
+- La pantalla es neutra: nunca sugiere que la captura se haya guardado, no muestra el formulario como si la sesión siguiera activa y no expone detalles internos.
+- **Los borradores locales se conservan**: la captura en curso permanece en `localStorage` por fecha, de modo que al recuperar la sesión se restauran fallas, observaciones y responsable pendientes, y **Descartar borrador** sigue disponible.
+- Los avisos usan `role="alert"`, ningún dato de sesión se guarda en `localStorage` y el nombre declarado del responsable sigue siendo una comodidad, no autenticación.
+
 ## Revisión del día
 
 1. Ingresa el nombre del **Responsable**. El navegador lo recuerda en `localStorage` por comodidad (no es autenticación); si el almacenamiento está bloqueado se muestra un aviso y puedes continuar.
@@ -71,10 +93,11 @@ Muestra el mes de lunes a domingo y conserva la programación institucional de l
 
 ## Integración y pruebas
 
-La entrada es `src/main.jsx` montada sobre `#root`, con Tailwind v4 procesado por Vite (`vite.config.js`). La UI consume rutas relativas del mismo origen:
+La entrada es `src/main.jsx` montada sobre `#root`, con Tailwind v4 procesado por Vite (`vite.config.js`). La UI consume rutas relativas del mismo origen, envía `credentials: 'same-origin'` y traduce los estados de autenticación en la pantalla de sesión descrita arriba:
 
 | Operación | Petición |
 | --- | --- |
+| Consultar sesión | `GET /api/auth/me` → `{ authenticated, mode, email, logoutUrl }` |
 | Cargar inventario | `GET /api/inventory` → `{ buildings: [...] }` |
 | Guardar inventario | `PUT /api/inventory` → árbol normalizado |
 | Listar historial | `GET /api/reviews` → `{ reviews: [...] }` |
@@ -94,5 +117,6 @@ npm run build
 
 - [ ] `npm test` y `npm run build` terminan sin errores.
 - [ ] La barra lateral se contrae y el cajón móvil se cierra con Escape.
+- [ ] La cuenta autenticada aparece en el pie de la barra lateral y **Cerrar sesión** apunta a `/cdn-cgi/access/logout`.
 - [ ] Validar una revisión y aplicar una falla de NVR completo piden confirmación en el diálogo.
 - [ ] El historial exporta CSV y el reporte se imprime en A4 vertical sin la cáscara de la app.

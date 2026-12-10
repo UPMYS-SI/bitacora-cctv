@@ -2,7 +2,54 @@
 
 Worker JavaScript: `worker/index.js`. Requiere el binding D1 `DB` con `migrations/0001_initial.sql` aplicado antes de servir solicitudes. La migración es aditiva y comienza con inventario vacío; repetirla no reemplaza datos.
 
-No se agregan dependencias de autenticación. Proteja el despliegue con Cloudflare Access o red interna antes de exponerlo: el nombre del responsable es declarado, no verificado.
+La autenticación la realiza el Worker con **Cloudflare Access** antes de resolver cualquier ruta. El nombre del responsable sigue siendo un dato declarado, no verificado.
+
+## Autenticación con Cloudflare Access
+
+La verificación vive en `worker/access.js` y usa Web Crypto, sin dependencias adicionales. Se ejecuta **antes** de resolver la ruta: una solicitud sin autenticación nunca alcanza D1 ni devuelve datos, e incluye rutas desconocidas.
+
+| Requisito | Regla |
+| --- | --- |
+| Encabezado | `Cf-Access-Jwt-Assertion` con el JWT emitido por Cloudflare Access; no se aceptan cookies ni otros encabezados |
+| Firma | `RS256` verificada con la llave pública identificada por `kid` en `${TEAM_DOMAIN}/cdn-cgi/access/certs` (caché de 5 minutos y renovación con límite de frecuencia ante rotación) |
+| Emisor | `iss` exactamente igual a `TEAM_DOMAIN` |
+| Audiencia | `aud` (cadena o lista) debe contener `POLICY_AUD` |
+| Vigencia | `exp` obligatorio y futuro; `nbf` opcional con 5 segundos de tolerancia |
+| Configuración | `TEAM_DOMAIN` debe ser un origen `https://` sin ruta, query ni credenciales; `POLICY_AUD` no puede estar vacío |
+
+Si `TEAM_DOMAIN` o `POLICY_AUD` faltan o son inválidos, el Worker **falla cerrado** con `503` en cualquier host que no sea loopback y no consulta D1.
+
+### Códigos y encabezados
+
+| HTTP | Situación | Mensaje |
+| --- | --- | --- |
+| `401` | Falta el encabezado, el JWT está malformado, usa otro algoritmo, no verifica su firma, el `kid` es desconocido, `iss` no coincide, `exp` venció o `nbf` está en el futuro | `Sesión requerida. Inicia sesión con Cloudflare Access para continuar.` / `Sesión inválida o expirada. Inicia sesión con Cloudflare Access.` |
+| `403` | JWT válido cuyo `aud` no corresponde a `POLICY_AUD` | `Tu cuenta no tiene autorización para acceder a esta aplicación.` |
+| `503` | `TEAM_DOMAIN`/`POLICY_AUD` ausentes o inválidos, o no se pudieron obtener las llaves públicas de Access | `La autenticación con Cloudflare Access no está configurada en el servidor.` / `No se pudieron verificar las llaves de Cloudflare Access. Intenta nuevamente.` |
+
+Todas las respuestas, incluidas las de error de autenticación, llevan `Cache-Control: no-store` y `Vary: Cf-Access-Jwt-Assertion`.
+
+### Modo local
+
+`ALLOW_UNAUTHENTICATED_LOCAL=true` habilita el acceso sin JWT **solo** para peticiones `http://` a `localhost`, `127.0.0.1` o `[::1]` (puerto opcional). Nunca aplica sobre `https://`, dominios públicos ni otras direcciones. La configuración de desarrollo vive en `.dev.vars`, copiada desde `.dev.vars.example`.
+
+## Sesión actual
+
+`GET /api/auth/me` → `200`, identidad verificada de la solicitud:
+
+```json
+{
+  "authenticated": true,
+  "mode": "cloudflare-access",
+  "email": "ana@institucion.edu.mx",
+  "logoutUrl": "/cdn-cgi/access/logout"
+}
+```
+
+- `mode`: `"cloudflare-access"` con Access activo; `"local-dev"` en el modo local loopback.
+- `email`: se toma de los claims `email`, `common_name` o `sub`, en ese orden; puede ser cadena vacía si el token no incluye ninguno.
+- `logoutUrl`: `/cdn-cgi/access/logout` con Access; `null` en modo local.
+- Cualquier método distinto de `GET` devuelve `405` con `Método no permitido.` y también exige autenticación previa.
 
 ## Inventario
 
@@ -110,19 +157,22 @@ Respuesta `201`:
 
 ## Validación y errores
 
-Todas las respuestas son JSON con `Cache-Control: no-store`. `PUT` y `POST` exigen `Content-Type: application/json` (se permite `charset`). El cuerpo máximo es de **262,144 bytes UTF-8**, verificado también al leer el stream sin confiar solo en `Content-Length`.
+Todas las respuestas son JSON con `Cache-Control: no-store` y `Vary: Cf-Access-Jwt-Assertion`. `PUT` y `POST` exigen `Content-Type: application/json` (se permite `charset`). El cuerpo máximo es de **262,144 bytes UTF-8**, verificado también al leer el stream sin confiar solo en `Content-Length`.
 
 Los errores devuelven `{"error":"mensaje en español"}`:
 
 | HTTP | Mensajes |
 | --- | --- |
 | `400` | `JSON inválido.`, `Inventario inválido.`, `Fecha inválida. Use YYYY-MM-DD.`, `Responsable inválido (1 a 120 caracteres).`, `Observación inválida (máximo 500 caracteres).`, `No hay cámaras activas para revisar.`, `Debe confirmar exactamente todas las cámaras activas con estado válido.` |
+| `401` | `Sesión requerida. Inicia sesión con Cloudflare Access para continuar.`, `Sesión inválida o expirada. Inicia sesión con Cloudflare Access.` |
+| `403` | `Tu cuenta no tiene autorización para acceder a esta aplicación.` |
 | `404` | `Ruta no encontrada.`, `Revisión no encontrada.` |
 | `405` | `Método no permitido.` |
 | `409` | `Ya existe una revisión para esta fecha.`, `El inventario cambió. Recargue e intente nuevamente.` |
 | `413` | `Solicitud demasiado grande.` |
 | `415` | `Use Content-Type application/json.` |
 | `500` | `No se pudo completar la solicitud.` (sin exponer detalles internos de D1) |
+| `503` | `La autenticación con Cloudflare Access no está configurada en el servidor.`, `No se pudieron verificar las llaves de Cloudflare Access. Intenta nuevamente.` |
 
 ## Verificación
 
@@ -131,4 +181,4 @@ npm test
 npm run test:integration
 ```
 
-`tests/api.test.mjs` y `tests/api-sqlite.test.mjs` validan el contrato HTTP, rechazos sin escritura, campos `ip`/`location`, restricción `UNIQUE` y guard de versión con `node:sqlite`. `tests/integration-worker.test.mjs` ejecuta el Worker real contra una base D1 efímera en Miniflare.
+`tests/api.test.mjs` y `tests/api-sqlite.test.mjs` validan el contrato HTTP, rechazos sin escritura, campos `ip`/`location`, restricción `UNIQUE` y guard de versión con `node:sqlite`. `tests/auth.test.mjs` cubre la verificación JWT, el cierre por configuración ausente y el modo local. `tests/integration-worker.test.mjs` ejecuta el Worker real contra una base D1 efímera en Miniflare.

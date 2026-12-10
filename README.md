@@ -10,10 +10,13 @@ Requires **Node.js 24+** and `npm`.
 
 ```sh
 npm install
+cp .dev.vars.example .dev.vars
 npm run build
 npm run db:local
 npm run preview
 ```
+
+Copy [`.dev.vars.example`](.dev.vars.example) to `.dev.vars` (git-ignored) **before** `npm run preview`: it enables the loopback-only development bypass (`ALLOW_UNAUTHENTICATED_LOCAL=true` plus `LOCAL_DEV_USER_EMAIL=desarrollo@local`), so `http://127.0.0.1:8787` and `http://localhost:8787` open without a Cloudflare Access login. Production stays fail-closed — without `TEAM_DOMAIN` and `POLICY_AUD`, every request on a non-loopback host returns `503`.
 
 Open the local URL printed by Wrangler (default `http://127.0.0.1:8787`). Local D1 state lives inside `.wrangler/` and never touches remote Cloudflare resources. The all-zero `database_id` in [`wrangler.jsonc`](wrangler.jsonc) is a local-development placeholder.
 
@@ -31,7 +34,29 @@ For frontend hot reload, keep `npm run preview` running in one terminal and star
 
 ## Security & Cloudflare deployment
 
-> **Important:** This application intentionally has **no built-in authentication or roles**. Anyone who can reach `/api/*` can read/edit inventory and submit reviews. The remembered responsible name is a browser convenience field (`localStorage`), not verified identity. Protect any public hostname with **Cloudflare Access** or restrict it to a trusted internal network, and never store camera passwords or credentials in names or observations.
+Authentication is enforced by the Worker itself through **Cloudflare Access (Zero Trust)**, as a defense-in-depth layer in front of D1. Every request is verified **before** any route is matched, so an unauthenticated call can never read or write inventory or reviews.
+
+- The Worker validates the `Cf-Access-Jwt-Assertion` header issued by Cloudflare Access: **RS256** signature against the keys published at `${TEAM_DOMAIN}/cdn-cgi/access/certs` (looked up by `kid`, cached for 5 minutes, refreshed on key rotation), `iss` exactly equal to `TEAM_DOMAIN`, `aud` containing `POLICY_AUD`, plus `exp` and `nbf` (5-second tolerance).
+- **Fail-closed:** if `TEAM_DOMAIN` or `POLICY_AUD` is missing or invalid, every non-loopback request returns `503` and D1 is never queried.
+- `ALLOW_UNAUTHENTICATED_LOCAL=true` bypasses Access **only** for plain `http://` loopback hosts (`localhost`, `127.0.0.1`, `[::1]`, optional port). HTTPS, public hostnames, and every other origin always require a valid Access JWT.
+- Status codes: `401` for a missing, malformed, forged, or expired token; `403` for a valid token issued for a different application; `503` for missing configuration or unreadable Access signing keys. Every API response carries `Cache-Control: no-store` and `Vary: Cf-Access-Jwt-Assertion`.
+- `GET /api/auth/me` returns the authenticated identity (`{ authenticated, mode, email, logoutUrl }`). Signing out goes through `/cdn-cgi/access/logout`, which Cloudflare serves for Access-protected hostnames.
+
+### Cloudflare Zero Trust setup
+
+1. In the Cloudflare dashboard open **Zero Trust → Access → Applications** and add a **Self-hosted** application for the Worker hostname (for example `bitacora.example.com`).
+2. Add an **Allow** policy and choose who may enter: specific emails, email domains, or an identity provider group.
+3. Save the application and copy its **Application Audience (AUD) Tag** from the application overview.
+4. Store `TEAM_DOMAIN` (`https://<your-team-name>.cloudflareaccess.com`) and `POLICY_AUD` as Worker secrets, or define them as `vars` in [`wrangler.jsonc`](wrangler.jsonc):
+
+```sh
+npx wrangler secret put TEAM_DOMAIN
+npx wrangler secret put POLICY_AUD
+```
+
+5. Deploy with `npm run deploy`. Access now serves the login page and the Worker rejects any request that arrives without a valid Access JWT.
+
+Camera passwords and credentials still never belong in names, observations, or IP fields. The remembered responsible name is a browser convenience field (`localStorage`), not identity.
 
 Manual deployment steps:
 
@@ -52,7 +77,7 @@ npm run deploy
 ## Verification
 
 ```sh
-npm test                       # Full suite (API, SQLite, domain, control, UI SSR, Worker/D1 integration)
+npm test                       # Full suite (auth, API, SQLite, domain, control, UI SSR, Worker/D1 integration)
 npm run test:integration       # Real Worker + ephemeral Miniflare D1 integration tests only
 npm run build                  # Production frontend bundle
 npx wrangler deploy --dry-run  # Local Worker packaging check without deploying
@@ -65,10 +90,12 @@ npx wrangler deploy --dry-run  # Local Worker packaging check without deploying
 | Path | Responsibility |
 | --- | --- |
 | [`src/`](src/) | React UI (`App`, `Capture`, `Calendar`, `Inventory`, `Report`), pure domain & control logic, API client, and stylesheet |
-| [`worker/index.js`](worker/index.js) | Validated JSON API (`/api/inventory`, `/api/reviews`, `/api/reviews/:id`) and D1 persistence |
+| [`worker/index.js`](worker/index.js) | Validated JSON API (`/api/auth/me`, `/api/inventory`, `/api/reviews`, `/api/reviews/:id`) and D1 persistence |
+| [`worker/access.js`](worker/access.js) | Cloudflare Access JWT verification (Web Crypto RS256, JWKS cache) and fail-closed guard |
 | [`migrations/`](migrations/) | Additive initial D1 SQLite schema |
 | [`tests/`](tests/) | API, SQLite, domain, operational control, SSR/UX, and Miniflare Worker/D1 integration tests |
 | [`docs/`](docs/) | [API reference](docs/api.md) and [interface behavior guide](docs/interface.md) (in Spanish) |
+| [`.dev.vars.example`](.dev.vars.example) | Template for local `.dev.vars` (loopback dev mode, commented Access variables) |
 | [`wrangler.jsonc`](wrangler.jsonc) | Cloudflare Worker, static assets, and D1 binding configuration |
 
 ## License
