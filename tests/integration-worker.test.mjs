@@ -1,38 +1,111 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { fileURLToPath } from 'node:url';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
+
+const TEAM_DOMAIN = 'https://mi-equipo.cloudflareaccess.com';
+const POLICY_AUD = 'aud-integration-camera-logbook';
+
+async function createAccessFixture() {
+  const keyPair = await crypto.subtle.generateKey(
+    {
+      name: 'RSASSA-PKCS1-v1_5',
+      modulusLength: 2048,
+      publicExponent: new Uint8Array([1, 0, 1]),
+      hash: 'SHA-256',
+    },
+    true,
+    ['sign', 'verify'],
+  );
+  const publicJwk = await crypto.subtle.exportKey('jwk', keyPair.publicKey);
+  const kid = 'kid-miniflare-1';
+  const jwk = { ...publicJwk, kid, alg: 'RS256', use: 'sig' };
+  const nowSec = Math.floor(Date.now() / 1000);
+  const header = Buffer.from(JSON.stringify({ alg: 'RS256', kid, typ: 'JWT' })).toString('base64url');
+  const payload = Buffer.from(JSON.stringify({
+    iss: TEAM_DOMAIN,
+    aud: [POLICY_AUD],
+    exp: nowSec + 3600,
+    nbf: nowSec - 10,
+    email: 'supervisor@institucion.edu.mx',
+  })).toString('base64url');
+  const signature = await crypto.subtle.sign(
+    'RSASSA-PKCS1-v1_5',
+    keyPair.privateKey,
+    new TextEncoder().encode(`${header}.${payload}`),
+  );
+  const token = `${header}.${payload}.${Buffer.from(new Uint8Array(signature)).toString('base64url')}`;
+  return { jwk, token };
+}
 
 // No Wrangler configuration or persistence path: Miniflare owns disposable,
 // isolated storage and never opens the application's .wrangler database.
-test('Worker HTTP + D1: inventory, confirmation, immutable daily review and history', async t => {
+test('Worker HTTP + D1: Cloudflare Access JWT verification, inventory, confirmation, immutable daily review and history', async t => {
+  const { jwk, token } = await createAccessFixture();
   const runtime = new Miniflare(convertV4MiniflareOptions({
     port: 0,
     cf: false,
-    modules: true,
-    scriptPath: fileURLToPath(new URL('../worker/index.js', import.meta.url)),
+    modules: [
+      {
+        type: 'ESModule',
+        path: 'worker/index.js',
+        contents: await readFile(new URL('../worker/index.js', import.meta.url), 'utf8'),
+      },
+      {
+        type: 'ESModule',
+        path: 'worker/access.js',
+        contents: await readFile(new URL('../worker/access.js', import.meta.url), 'utf8'),
+      },
+    ],
     compatibilityDate: '2026-06-01',
     d1Databases: { DB: 'integration-only' },
     d1Persist: false,
+    bindings: { TEAM_DOMAIN, POLICY_AUD },
+    outboundService(request) {
+      if (request.url === `${TEAM_DOMAIN}/cdn-cgi/access/certs`) {
+        return new Response(JSON.stringify({ keys: [jwk] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('Unexpected outbound request', { status: 500 });
+    },
   }));
   t.after(() => runtime.dispose());
   const db = await runtime.getD1Database('DB');
   const migration = await readFile(new URL('../migrations/0001_initial.sql', import.meta.url), 'utf8');
   await db.batch(migration.split(';').map(sql => sql.trim()).filter(Boolean).map(sql => db.prepare(sql)));
 
+  // Unauthenticated request is rejected before touching D1.
+  const unauth = await runtime.dispatchFetch('https://bitacora.example.com/api/inventory');
+  assert.equal(unauth.status, 401);
+  assert.equal(unauth.headers.get('Cache-Control'), 'no-store');
+  assert.equal(unauth.headers.get('Vary'), 'Cf-Access-Jwt-Assertion');
+
   async function call(path, method = 'GET', body) {
     // dispatchFetch sends HTTP through workerd, not a direct call to worker.fetch.
-    const response = await runtime.dispatchFetch(`http://localhost${path}`, {
+    const response = await runtime.dispatchFetch(`https://bitacora.example.com${path}`, {
       method,
-      ...(body === undefined ? {} : {
-        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-      }),
+      headers: {
+        'Cf-Access-Jwt-Assertion': token,
+        ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
     assert.equal(response.headers.get('Cache-Control'), 'no-store');
+    assert.equal(response.headers.get('Vary'), 'Cf-Access-Jwt-Assertion');
     assert.match(response.headers.get('Content-Type'), /^application\/json/);
     return { status: response.status, body: await response.json() };
   }
+  assert.deepEqual(await call('/api/auth/me'), {
+    status: 200,
+    body: {
+      authenticated: true,
+      mode: 'cloudflare-access',
+      email: 'supervisor@institucion.edu.mx',
+      logoutUrl: '/cdn-cgi/access/logout',
+    },
+  });
   const emptyHistory = { status: 200, body: { reviews: [] } };
   assert.deepEqual(await call('/api/inventory'), { status: 200, body: { buildings: [] } });
   assert.deepEqual(await call('/api/reviews'), emptyHistory);

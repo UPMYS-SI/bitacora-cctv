@@ -28,10 +28,10 @@ test('real SQLite: additive migration, API persistence, unique date and atomic i
       },
     };
     async function call(path, method = 'GET', body) {
-      const response = await worker.fetch(new Request(`https://example.test${path}`, {
+      const response = await worker.fetch(new Request(`http://127.0.0.1${path}`, {
         method,
         ...(body === undefined ? {} : { body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } }),
-      }), { DB: db });
+      }), { DB: db, ALLOW_UNAUTHENTICATED_LOCAL: 'true' });
       return { status: response.status, body: await response.json() };
     }
     const tree = { buildings: [{ id: 'b', name: 'B', nvrs: [{ id: 'n', name: 'N', cameras: [

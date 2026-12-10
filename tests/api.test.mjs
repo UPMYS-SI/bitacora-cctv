@@ -67,10 +67,10 @@ class Database {
 function setup() {
   const db = new Database();
   async function call(path, method = 'GET', body, headers = {}) {
-    const response = await worker.fetch(new Request(`https://example.test${path}`, {
+    const response = await worker.fetch(new Request(`http://127.0.0.1${path}`, {
       method, ...(body === undefined ? {} : { body: typeof body === 'string' ? body : JSON.stringify(body) }),
       headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...headers },
-    }), { DB: db });
+    }), { DB: db, ALLOW_UNAUTHENTICATED_LOCAL: 'true' });
     return { status: response.status, body: await response.json() };
   }
   return { db, call };

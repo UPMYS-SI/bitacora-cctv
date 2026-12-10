@@ -1,3 +1,5 @@
+import { AccessAuthError, defaultAccessVerifier } from './access.js';
+
 const MAX_BYTES = 262144;
 const ID = /^[A-Za-z0-9_-]{1,80}$/;
 
@@ -9,7 +11,7 @@ class HttpError extends Error {
 }
 const reject = (status, message) => { throw new HttpError(status, message); };
 const json = (value, status = 200) => Response.json(value, {
-  status, headers: { 'Cache-Control': 'no-store' },
+  status, headers: { 'Cache-Control': 'no-store', Vary: 'Cf-Access-Jwt-Assertion' },
 });
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const text = (value, max) => typeof value === 'string' && value.trim().length > 0 && value.length <= max;
@@ -171,6 +173,11 @@ export default {
   async fetch(request, env) {
     try {
       const { pathname } = new URL(request.url);
+      const identity = await defaultAccessVerifier.authenticate(request, env);
+      if (pathname === '/api/auth/me') {
+        if (request.method === 'GET') return json(identity);
+        reject(405, 'Método no permitido.');
+      }
       const db = env.DB;
       if (pathname === '/api/inventory') {
         if (request.method === 'GET') {
@@ -203,8 +210,9 @@ export default {
       }
       reject(404, 'Ruta no encontrada.');
     } catch (error) {
-      return json({ error: error instanceof HttpError ? error.message : 'No se pudo completar la solicitud.' },
-        error instanceof HttpError ? error.status : 500);
+      const known = error instanceof HttpError || error instanceof AccessAuthError;
+      return json({ error: known ? error.message : 'No se pudo completar la solicitud.' },
+        known ? error.status : 500);
     }
   },
 };
