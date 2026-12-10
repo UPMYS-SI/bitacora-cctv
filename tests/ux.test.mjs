@@ -733,3 +733,109 @@ test('regression probes: IpCopyButton clipboard/unmount guards, Tooltip DOM stab
     assert.match(sheetSrc, /querySelector\('\[data-sheet-autofocus\](?::not\(:disabled\))?'\)\s*\|\|\s*panelRef\.current\?\.querySelector\('/, 'Sheet queries [data-sheet-autofocus] first before falling back to generic controls');
   });
 });
+
+const sidebarProps = {
+  tab: 'capture', mobileOpen: false, onToggleCollapse() {}, onOpenMobile() {}, onCloseMobile() {},
+  onNavigate() {}, disabled: false, busy: false, duplicate: false, validated: false, existing: null,
+  responsible: 'Ana', missedThisMonth: 0, validatedThisMonth: 3, reviewsCount: 5, activeCameras: 10,
+  onPrintToday() {},
+};
+
+const accessIdentity = {
+  authenticated: true, mode: 'cloudflare-access', email: 'operador@institucion.gob', logoutUrl: '/cdn-cgi/access/logout',
+};
+
+test('sidebar shows the authenticated account, access mode and logout affordances', async () => {
+  await withServer(async load => {
+    const { default: Sidebar } = await load('/src/components/Sidebar.jsx');
+
+    const expanded = render(React.createElement(Sidebar, { ...sidebarProps, collapsed: false, authUser: accessIdentity }));
+    assert.match(expanded, /Cuenta/);
+    assert.match(expanded, /operador@institucion\.gob/);
+    assert.match(expanded, /title="operador@institucion\.gob"/);
+    assert.match(expanded, /Cloudflare Access/);
+    assert.match(expanded, /<a href="\/cdn-cgi\/access\/logout"/);
+    assert.match(expanded, /Cerrar sesión/);
+    assert.doesNotMatch(expanded, /\d+%/);
+
+    const localMode = render(React.createElement(Sidebar, {
+      ...sidebarProps, collapsed: false,
+      authUser: { authenticated: true, mode: 'local-dev', email: null, logoutUrl: null },
+    }));
+    assert.match(localMode, /Sesión activa/);
+    assert.match(localMode, /Modo local/);
+    assert.doesNotMatch(localMode, /Cerrar sesión/);
+    assert.doesNotMatch(localMode, /cdn-cgi\/access\/logout/);
+
+    const collapsed = render(React.createElement(Sidebar, { ...sidebarProps, collapsed: true, authUser: accessIdentity }));
+    assert.match(collapsed, /<a href="\/cdn-cgi\/access\/logout" aria-label="Cerrar sesión" class="[^"]*"><svg/);
+    assert.match(collapsed, /class="ui-tooltip-wrap w-full"/);
+    assert.match(collapsed, /role="tooltip"/);
+    assert.doesNotMatch(collapsed, /Cuenta|operador@institucion\.gob/);
+    assert.doesNotMatch(collapsed, /\d+%/);
+
+    const collapsedLocal = render(React.createElement(Sidebar, {
+      ...sidebarProps, collapsed: true,
+      authUser: { authenticated: true, mode: 'local-dev', email: null, logoutUrl: null },
+    }));
+    assert.doesNotMatch(collapsedLocal, /href="\/cdn-cgi\/access\/logout"/);
+    assert.match(collapsedLocal, /role="tooltip"/);
+    assert.match(collapsedLocal, /Sesión activa/);
+
+    // Omitting authUser keeps the previous sidebar contract untouched.
+    const anonymous = render(React.createElement(Sidebar, { ...sidebarProps, collapsed: false }));
+    assert.doesNotMatch(anonymous, /Cerrar sesión|Cloudflare Access|Modo local|Sesión activa/);
+  });
+});
+
+test('access screen recovers expired, forbidden and misconfigured sessions without discarding drafts', async () => {
+  await withServer(async load => {
+    const { AccessScreen } = await load('/src/App.jsx');
+
+    const restricted = render(React.createElement(AccessScreen, {
+      blocked: { status: 401, message: 'Sesión expirada.' }, onRetry() {},
+    }));
+    assert.match(restricted, /role="alert"/);
+    assert.match(restricted, /Acceso restringido/);
+    assert.match(restricted, /Cloudflare Access/);
+    assert.match(restricted, /borrador/i);
+    assert.match(restricted, /Iniciar sesión con Cloudflare Access/);
+    assert.match(restricted, /print:hidden/);
+    assert.doesNotMatch(restricted, /\d+%/);
+
+    const forbidden = render(React.createElement(AccessScreen, {
+      blocked: { status: 403, message: 'Correo no autorizado para esta bitácora.' }, onRetry() {},
+    }));
+    assert.match(forbidden, /role="alert"/);
+    assert.match(forbidden, /Sin autorización/);
+    assert.match(forbidden, /Correo no autorizado para esta bitácora\./);
+    assert.match(forbidden, /Reintentar/);
+    assert.match(forbidden, /href="\/cdn-cgi\/access\/logout"/);
+    assert.match(forbidden, /Cambiar de cuenta/);
+
+    const unconfigured = render(React.createElement(AccessScreen, {
+      blocked: { status: 503, message: 'Cloudflare Access no está configurado.' }, onRetry() {},
+    }));
+    assert.match(unconfigured, /role="alert"/);
+    assert.match(unconfigured, /Autenticación no configurada/);
+    assert.match(unconfigured, /Cloudflare Access no está configurado\./);
+    assert.match(unconfigured, /Reintentar/);
+    assert.doesNotMatch(unconfigured, /cdn-cgi\/access\/logout/);
+
+    const appSource = await sourceFile('App.jsx');
+    assert.match(appSource, /Promise\.all\(\[api\.me\(\), api\.inventory\(\), api\.reviews\(\)\]\)/);
+    assert.match(appSource, /authUser/);
+    assert.match(appSource, /authBlocked/);
+    assert.match(appSource, /\[401, 403, 503\]/);
+    assert.match(appSource, /authUser=\{authUser\}/);
+    assert.match(appSource, /window\.location\.reload\(\)/);
+    const authHelper = appSource.slice(
+      appSource.indexOf('function blockOnAuthFailure'),
+      appSource.indexOf('function ', appSource.indexOf('function blockOnAuthFailure') + 'function blockOnAuthFailure'.length),
+    );
+    assert.ok(authHelper.length > 0, 'App must isolate auth failure handling in one helper');
+    // An expired mid-shift session must never discard the operator's pending draft.
+    assert.doesNotMatch(authHelper, /clearSavedDraft|localStorage\.removeItem|localStorage\.clear/);
+    assert.doesNotMatch(appSource, /\d+%/);
+  });
+});

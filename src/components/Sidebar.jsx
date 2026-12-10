@@ -4,11 +4,13 @@ import {
   Cctv,
   ClipboardCheck,
   History as HistoryIcon,
+  LogOut,
   Menu,
   PanelLeftClose,
   PanelLeftOpen,
   Printer,
   Server,
+  ShieldCheck,
   User,
   X,
 } from 'lucide-react';
@@ -28,6 +30,13 @@ const DOT_CLASSES = {
   neutral: 'bg-slate-400',
 };
 
+/** Neutral label for the identity source returned by /api/auth/me. */
+function accessModeLabel(mode) {
+  if (mode === 'cloudflare-access') return 'Cloudflare Access';
+  if (mode === 'local-dev') return 'Modo local';
+  return 'Sesión verificada';
+}
+
 function SidebarNavContent({
   navItems,
   tab,
@@ -36,12 +45,15 @@ function SidebarNavContent({
   existing,
   busy,
   responsible,
+  authUser = null,
   onNavigate,
   onPrintToday,
   onToggleCollapse,
   mobile = false,
   onCloseMobile = null,
 }) {
+  const iconOnly = collapsed && !mobile;
+  const accessEmail = authUser ? authUser.email || 'Sesión activa' : '';
   return (
     <div className="flex h-full flex-col">
       <div className={`flex items-center border-b border-[#1E3256] ${collapsed && !mobile ? 'justify-center px-2 py-3.5' : 'justify-between px-4 py-3.5'}`}>
@@ -211,6 +223,56 @@ function SidebarNavContent({
             </>
           )}
         </div>
+
+        {authUser && (
+          iconOnly ? (
+            authUser.logoutUrl ? (
+              <Tooltip content="Cerrar sesión" side="right" className="w-full">
+                <a
+                  href={authUser.logoutUrl}
+                  aria-label="Cerrar sesión"
+                  className="inline-flex h-9 w-full items-center justify-center rounded-[8px] border border-[#2C4570] bg-[#192B4D] text-slate-100 transition-colors hover:bg-[#223966]"
+                >
+                  <LogOut className="h-4 w-4" aria-hidden="true" />
+                </a>
+              </Tooltip>
+            ) : (
+              <Tooltip content={`${accessEmail} · ${accessModeLabel(authUser.mode)}`} side="right" className="w-full">
+                <span className="inline-flex h-9 w-full items-center justify-center rounded-[8px] bg-[#0B1528] text-emerald-300">
+                  <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+                </span>
+              </Tooltip>
+            )
+          ) : (
+            <div className="space-y-2 rounded-[8px] bg-[#0B1528] px-2.5 py-2">
+              <div className="flex items-center gap-2.5">
+                <span aria-hidden="true" className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#192B4D] text-emerald-300">
+                  <ShieldCheck className="h-3.5 w-3.5" />
+                </span>
+                <div className="min-w-0">
+                  <span className="block text-[10px] font-medium uppercase tracking-wider text-slate-400">Cuenta</span>
+                  <span title={accessEmail} className="block truncate text-xs font-medium text-slate-100">
+                    {accessEmail}
+                  </span>
+                </div>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] font-medium uppercase tracking-wider text-slate-400">
+                  {accessModeLabel(authUser.mode)}
+                </span>
+                {authUser.logoutUrl && (
+                  <a
+                    href={authUser.logoutUrl}
+                    className="inline-flex items-center gap-1.5 rounded-[8px] border border-[#2C4570] bg-[#192B4D] px-2 py-1 text-[11px] font-medium text-slate-100 no-underline transition-colors hover:bg-[#223966]"
+                  >
+                    <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Cerrar sesión</span>
+                  </a>
+                )}
+              </div>
+            </div>
+          )
+        )}
       </div>
     </div>
   );
@@ -235,6 +297,7 @@ export default function Sidebar({
   reviewsCount,
   activeCameras,
   onPrintToday,
+  authUser = null,
 }) {
   useEffect(() => {
     if (!mobileOpen || typeof document === 'undefined') return undefined;
@@ -293,6 +356,7 @@ export default function Sidebar({
           onNavigate={onNavigate}
           onPrintToday={onPrintToday}
           onToggleCollapse={onToggleCollapse}
+          authUser={authUser}
         />
       </aside>
 
@@ -361,6 +425,7 @@ export default function Sidebar({
               onPrintToday={onPrintToday}
               onToggleCollapse={onToggleCollapse}
               onCloseMobile={onCloseMobile}
+              authUser={authUser}
             />
           </aside>
         </div>

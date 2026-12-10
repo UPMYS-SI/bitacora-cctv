@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertCircle, ArrowLeft, Download, Printer, RefreshCw, WifiOff } from 'lucide-react';
+import { AlertCircle, ArrowLeft, Download, LogIn, Printer, RefreshCw, ShieldCheck, WifiOff } from 'lucide-react';
 import { api } from './api.mjs';
 import { createDraft, localDate, reviewPayload, summarize } from './domain.mjs';
 import Calendar from './Calendar.jsx';
@@ -22,6 +22,69 @@ import {
 
 const responsibleKey = 'camera-logbook-responsible';
 const sidebarKey = 'camera-logbook-sidebar-collapsed';
+
+/** Statuses that mean the Cloudflare Access session is gone, denied or misconfigured. */
+const AUTH_BLOCK_STATUSES = [401, 403, 503];
+
+const ACCESS_STATES = {
+  401: {
+    title: 'Acceso restringido',
+    description: 'La sesión de Cloudflare Access es obligatoria para consultar la bitácora y puede haber expirado. Si tienes un borrador pendiente, se conserva en este dispositivo.',
+  },
+  403: {
+    title: 'Sin autorización',
+    description: 'Tu cuenta inició sesión, pero no tiene permiso para operar esta bitácora.',
+  },
+  503: {
+    title: 'Autenticación no configurada',
+    description: 'El servicio todavía no puede verificar identidades institucionales.',
+  },
+};
+
+/** Full-view access state that replaces the workspace, keeping local drafts untouched. */
+export function AccessScreen({ blocked, onRetry }) {
+  const status = blocked?.status;
+  const state = ACCESS_STATES[status] || ACCESS_STATES[503];
+  return (
+    <div className="flex min-h-screen items-center justify-center bg-[#F5F7FA] px-4 py-10 print:hidden">
+      <div role="alert" className="w-full max-w-lg rounded-[12px] border border-slate-200 bg-white p-6 shadow-sm">
+        <div className="flex items-start gap-3">
+          <span aria-hidden="true" className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-[10px] bg-[#EFF6FF] text-[#2563EB]">
+            <ShieldCheck className="h-5 w-5" />
+          </span>
+          <div className="min-w-0 space-y-1">
+            <h1 className="m-0 text-lg font-semibold text-slate-900">{state.title}</h1>
+            <p className="m-0 text-sm text-slate-600">{state.description}</p>
+            {status !== 401 && blocked?.message && (
+              <p className="m-0 text-sm text-slate-600">{blocked.message}</p>
+            )}
+          </div>
+        </div>
+        <div className="mt-5 flex flex-wrap items-center gap-2">
+          {status === 401 ? (
+            <Button variant="primary" onClick={() => window.location.reload()}>
+              <LogIn className="h-4 w-4" aria-hidden="true" />
+              <span>Iniciar sesión con Cloudflare Access</span>
+            </Button>
+          ) : (
+            <Button variant="primary" onClick={onRetry}>
+              <RefreshCw className="h-4 w-4" aria-hidden="true" />
+              <span>Reintentar</span>
+            </Button>
+          )}
+          {status === 403 && (
+            <a
+              href="/cdn-cgi/access/logout"
+              className="inline-flex h-9 items-center justify-center rounded-[8px] border border-slate-300 bg-white px-3.5 text-sm font-medium text-slate-700 no-underline transition-colors hover:bg-slate-50"
+            >
+              Cambiar de cuenta
+            </a>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
 
 function rememberedResponsible() {
   try { return localStorage.getItem(responsibleKey) || ''; } catch { return ''; }
@@ -75,6 +138,8 @@ export default function App() {
   const [historyMonth, setHistoryMonth] = useState('');
   const [historyOnlyFailures, setHistoryOnlyFailures] = useState(false);
   const [dialog, setDialog] = useState(null);
+  const [authUser, setAuthUser] = useState(null);
+  const [authBlocked, setAuthBlocked] = useState(null);
   const [toasts, setToasts] = useState([]);
   const toastCounter = useRef(0);
   const toastTimers = useRef(new Map());
@@ -146,9 +211,11 @@ export default function App() {
     setLoading(true);
     setError('');
     try {
-      const [tree, history] = await Promise.all([api.inventory(), api.reviews()]);
+      const [me, tree, history] = await Promise.all([api.me(), api.inventory(), api.reviews()]);
       const todayStr = localDate();
       const baseDraft = createDraft(tree);
+      setAuthUser(me);
+      setAuthBlocked(null);
       setInventory(tree);
       setReviews(history.reviews);
       setDate(todayStr);
@@ -162,6 +229,7 @@ export default function App() {
       setDraftRestored(restored.restored);
       await latestFailures(history.reviews);
     } catch (failure) {
+      if (blockOnAuthFailure(failure)) return;
       setError(failure.message);
     } finally {
       setLoading(false);
@@ -192,6 +260,13 @@ export default function App() {
     catch { setStorageWarning(true); }
   }
 
+  /** Records an access failure without touching the operator's saved local draft. */
+  function blockOnAuthFailure(failure) {
+    if (!AUTH_BLOCK_STATUSES.includes(failure?.status)) return false;
+    setAuthBlocked({ status: failure.status, message: failure.message });
+    return true;
+  }
+
   async function openReport(id) {
     setBusy(true);
     setError('');
@@ -199,6 +274,7 @@ export default function App() {
       setReport(await api.review(id));
       setTab('report');
     } catch (failure) {
+      if (blockOnAuthFailure(failure)) return;
       setError(failure.message);
       notify('error', 'No se pudo abrir el reporte', failure.message);
     } finally {
@@ -215,6 +291,7 @@ export default function App() {
       setReport(loaded);
       setPrintTarget(loaded);
     } catch (failure) {
+      if (blockOnAuthFailure(failure)) return;
       setError(failure.message);
       notify('error', 'No se pudo preparar la impresión', failure.message);
     } finally {
@@ -232,6 +309,7 @@ export default function App() {
       setTab('history');
       notify('info', 'Historial actualizado');
     } catch (failure) {
+      if (blockOnAuthFailure(failure)) return;
       setError(failure.message);
       notify('error', 'Error al actualizar historial', failure.message);
     } finally {
@@ -263,6 +341,7 @@ export default function App() {
       setTab('report');
       notify('success', 'Revisión validada y guardada', `Registro inmutable del ${saved.reviewDate}.`);
     } catch (failure) {
+      if (blockOnAuthFailure(failure)) return;
       setDuplicate(failure.status === 409);
       const message = failure.status === 409
         ? `${failure.message} La captura no se guardó. Consulta el historial o recarga el inventario antes de intentar nuevamente.`
@@ -325,6 +404,10 @@ export default function App() {
   const validatedThisMonth = monthSummary.validatedTotal;
   const missedThisMonth = monthSummary.missedScheduled;
 
+  if (authBlocked) {
+    return <AccessScreen blocked={authBlocked} onRetry={load} />;
+  }
+
   return (
     <>
       <div className="app-shell saas-layout" data-sidebar-collapsed={sidebarCollapsed ? 'true' : 'false'}>
@@ -347,6 +430,7 @@ export default function App() {
           reviewsCount={reviews.length}
           activeCameras={activeCameras}
           onPrintToday={() => existing && printReview(existing.id)}
+          authUser={authUser}
         />
 
         <div className="saas-workspace">
@@ -398,6 +482,7 @@ export default function App() {
                     onDirtyChange={setInventoryDirty}
                     onBusyChange={setInventoryBusy}
                     onNotify={notify}
+                    onAuthError={blockOnAuthFailure}
                     onSaved={tree => {
                       setInventory(tree);
                       setDraft(createDraft(tree));

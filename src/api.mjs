@@ -2,6 +2,7 @@ export function createApi(fetcher = (...args) => fetch(...args)) {
   async function request(path, method = 'GET', body) {
     const response = await fetcher(`/api${path}`, {
       method,
+      credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
@@ -15,6 +16,7 @@ export function createApi(fetcher = (...args) => fetch(...args)) {
     return data;
   }
   return {
+    me: () => request('/auth/me'),
     inventory: () => request('/inventory'),
     saveInventory: tree => request('/inventory', 'PUT', tree),
     reviews: () => request('/reviews'),

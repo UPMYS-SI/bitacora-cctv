@@ -171,7 +171,7 @@ function CameraStatusSwitch({ camera, label, onChange }) {
   );
 }
 
-export default function Inventory({ inventory, onSaved, onDirtyChange, onBusyChange, onNotify, initialView }) {
+export default function Inventory({ inventory, onSaved, onDirtyChange, onBusyChange, onNotify, onAuthError, initialView }) {
   const [tree, setTree] = useState(() => structuredClone(inventory));
   const [view, setView] = useState(() => initialView
     || (inventory.buildings.some(building => building.nvrs.length) ? 'cameras' : 'infrastructure'));
@@ -563,6 +563,7 @@ export default function Inventory({ inventory, onSaved, onDirtyChange, onBusyCha
       onSaved(savedTree);
       setSaved(true);
     } catch (failure) {
+      if (onAuthError?.(failure)) return;
       setError(failure.message);
     } finally {
       setBusy(false);
