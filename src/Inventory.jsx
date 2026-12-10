@@ -1,9 +1,31 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
+import {
+  Building2,
+  Camera,
+  Copy,
+  Cctv,
+  Eye,
+  Pencil,
+  Power,
+  PowerOff,
+  Search,
+  Server,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { api } from './api.mjs';
+import PageHeader from './components/ui/PageHeader.jsx';
+import Button from './components/ui/Button.jsx';
+import Badge from './components/ui/Badge.jsx';
+import { Card } from './components/ui/Card.jsx';
+import DropdownMenu from './components/ui/DropdownMenu.jsx';
+import Sheet from './components/ui/Sheet.jsx';
+import ConfirmDialog from './components/ui/ConfirmDialog.jsx';
+import IpCopyButton from './components/ui/IpCopyButton.jsx';
+import EmptyState from './components/ui/EmptyState.jsx';
 
 const newId = () => crypto.randomUUID();
 const NAME_ERROR = 'Completa el nombre de todos los edificios, NVRs y cámaras antes de guardar.';
-const COPIED_RECOVERY_MS = 1600;
 export { NAME_ERROR };
 
 function counting(cameras) {
@@ -44,45 +66,112 @@ export function missingNamesView(tree) {
   return null;
 }
 
-/** Every node whose name is still empty, in table order, so the operator can finish them. */
-function unnamedNodes(tree) {
-  const found = [];
+/** First node whose name is still empty, so the editor can open it directly. */
+function firstUnnamedNode(tree) {
   for (const building of tree.buildings) {
-    if (!building.name.trim()) found.push({ id: building.id, view: 'infrastructure' });
+    if (!building.name.trim()) return { type: 'building', building };
     for (const nvr of building.nvrs) {
-      if (!nvr.name.trim()) found.push({ id: nvr.id, view: 'infrastructure' });
+      if (!nvr.name.trim()) return { type: 'nvr', building, nvr };
       for (const camera of nvr.cameras) {
-        if (!camera.name.trim()) found.push({ id: camera.id, view: 'cameras' });
+        if (!camera.name.trim()) return { type: 'camera', building, nvr, camera };
       }
     }
   }
-  return found;
+  return null;
 }
 
-/** Institutional one-click copy affordance: shows the IP and confirms with a brief label. */
-function IpButton({ ip }) {
-  const [copied, setCopied] = useState(false);
-  const timer = useRef(null);
-  useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
-  if (!ip) return <span className="inv-empty-val">—</span>;
-
-  async function copy() {
-    try {
-      await navigator.clipboard?.writeText(ip);
-    } catch {
-      // Clipboard access is optional: the IP stays visible for manual copying.
-    }
-    setCopied(true);
-    if (timer.current) clearTimeout(timer.current);
-    timer.current = setTimeout(() => setCopied(false), COPIED_RECOVERY_MS);
+function findNvr(tree, nvrId) {
+  for (const building of tree.buildings) {
+    const nvr = building.nvrs.find(item => item.id === nvrId);
+    if (nvr) return { building, nvr };
   }
-
-  return <button type="button" title={`Copiar IP ${ip}`}
-    className={`ip-chip-btn${copied ? ' ip-chip-copied' : ''}`}
-    aria-label={`Copiar IP ${ip}`} onClick={copy}>{copied ? 'Copiada' : ip}</button>;
+  return null;
 }
 
-export default function Inventory({ inventory, onSaved, onDirtyChange, onBusyChange, initialView, initialEditingIds = [] }) {
+const SHEET_META = {
+  'create-building': {
+    title: 'Agregar edificio',
+    description: 'Define el nombre y la ubicación del edificio.',
+    submit: 'Agregar edificio',
+  },
+  'edit-building': {
+    title: 'Editar edificio',
+    description: 'Actualiza el nombre y la ubicación del edificio.',
+    submit: 'Guardar cambios',
+  },
+  'create-nvr': {
+    title: 'Agregar NVR',
+    description: 'Registra el grabador y su dirección de red.',
+    submit: 'Agregar NVR',
+  },
+  'edit-nvr': {
+    title: 'Editar NVR',
+    description: 'Actualiza el grabador, su edificio y su dirección de red.',
+    submit: 'Guardar cambios',
+  },
+  'create-camera': {
+    title: 'Agregar cámara',
+    description: 'Registra la cámara en un grabador del inventario.',
+    submit: 'Agregar cámara',
+  },
+  'edit-camera': {
+    title: 'Editar cámara',
+    description: 'Actualiza los datos de la cámara seleccionada.',
+    submit: 'Guardar cambios',
+  },
+};
+
+const SHEET_NAME_ERROR = {
+  building: 'Ingresa el nombre del edificio para continuar.',
+  nvr: 'Ingresa el nombre del NVR para continuar.',
+  camera: 'Ingresa el nombre de la cámara para continuar.',
+};
+
+const FIELD_CLASS = 'ui-input';
+
+function SheetField({ id, label, optional = false, children }) {
+  return (
+    <div className="space-y-1.5">
+      <label htmlFor={id} className="block text-xs font-semibold text-slate-700">
+        {label}
+        {optional && <span className="ml-1 font-normal text-slate-500">(opcional)</span>}
+      </label>
+      {children}
+    </div>
+  );
+}
+
+/** Compact, accessible on/off control used directly on each camera row. */
+function CameraStatusSwitch({ camera, label, onChange }) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={camera.active}
+      aria-label={`${camera.active ? 'Desactivar' : 'Activar'} cámara ${label}`}
+      onClick={() => onChange(!camera.active)}
+      className="inline-flex cursor-pointer items-center gap-2 text-left"
+    >
+      <span
+        aria-hidden="true"
+        className={`inline-flex h-4 w-8 shrink-0 items-center rounded-full border transition-colors ${
+          camera.active ? 'border-[#2563EB] bg-[#2563EB]' : 'border-slate-300 bg-slate-200'
+        }`}
+      >
+        <span
+          className={`inline-block h-3 w-3 rounded-full bg-white shadow-sm transition-transform ${
+            camera.active ? 'translate-x-4' : 'translate-x-0.5'
+          }`}
+        />
+      </span>
+      <span className={`text-xs font-medium ${camera.active ? 'text-green-700' : 'text-slate-500'}`}>
+        {camera.active ? 'Activa' : 'Inactiva'}
+      </span>
+    </button>
+  );
+}
+
+export default function Inventory({ inventory, onSaved, onDirtyChange, onBusyChange, onNotify, initialView }) {
   const [tree, setTree] = useState(() => structuredClone(inventory));
   const [view, setView] = useState(() => initialView
     || (inventory.buildings.some(building => building.nvrs.length) ? 'cameras' : 'infrastructure'));
@@ -95,11 +184,12 @@ export default function Inventory({ inventory, onSaved, onDirtyChange, onBusyCha
   const [nvrFilter, setNvrFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
   const [targetNvr, setTargetNvr] = useState('');
-  const [targetBuilding, setTargetBuilding] = useState('');
   const [draft, setDraft] = useState(emptyDraft);
-  const [editingIds, setEditingIds] = useState(() => new Set(initialEditingIds));
-  const [focusId, setFocusId] = useState('');
+  const [sheet, setSheet] = useState(null);
+  const [sheetError, setSheetError] = useState('');
+  const [confirm, setConfirm] = useState(null);
   const dirty = JSON.stringify(tree) !== JSON.stringify(inventory);
+
   useEffect(() => { onDirtyChange?.(dirty); }, [dirty, onDirtyChange]);
   useEffect(() => { onBusyChange?.(busy); }, [busy, onBusyChange]);
   useEffect(() => {
@@ -108,17 +198,6 @@ export default function Inventory({ inventory, onSaved, onDirtyChange, onBusyCha
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
   }, [dirty, busy]);
-
-  // Focus (and scroll to) the row that was just created or switched into edit mode.
-  useEffect(() => {
-    if (!focusId || typeof document === 'undefined') return;
-    const value = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(focusId) : focusId;
-    const target = document.querySelector(`[data-node-focus="${value}"]`);
-    if (!target) return;
-    target.scrollIntoView?.({ block: 'nearest' });
-    if (typeof target.focus === 'function') target.focus();
-    setFocusId('');
-  }, [focusId, editingIds, view]);
 
   function change(update) {
     setTree(previous => {
@@ -129,42 +208,11 @@ export default function Inventory({ inventory, onSaved, onDirtyChange, onBusyCha
     setSaved(false);
   }
 
+  // Optional text fields are omitted from the API payload when left blank.
   function optionalText(node, key, value) {
     if (value === '') delete node[key];
     else node[key] = value;
   }
-
-  function editOptional(bi, ni, ci, key, value) {
-    change(next => {
-      const target = ci === undefined
-        ? ni === undefined ? next.buildings[bi] : next.buildings[bi].nvrs[ni]
-        : next.buildings[bi].nvrs[ni].cameras[ci];
-      optionalText(target, key, value);
-    });
-  }
-
-  function beginEdit(id) {
-    setEditingIds(previous => {
-      const next = new Set(previous);
-      next.add(id);
-      return next;
-    });
-    setFocusId(id);
-  }
-
-  function finishEdit(node) {
-    if (!node.name.trim()) {
-      setFocusId(node.id);
-      return;
-    }
-    setEditingIds(previous => {
-      const next = new Set(previous);
-      next.delete(node.id);
-      return next;
-    });
-  }
-
-  const isEditing = node => editingIds.has(node.id) || !node.name.trim();
 
   const totalNvrs = tree.buildings.reduce((sum, building) => sum + building.nvrs.length, 0);
   const allCameras = tree.buildings.flatMap(building => building.nvrs.flatMap(nvr => nvr.cameras));
@@ -173,9 +221,6 @@ export default function Inventory({ inventory, onSaved, onDirtyChange, onBusyCha
   const activeTargetNvr = nvrOptions.some(option => option.nvr.id === targetNvr)
     ? targetNvr
     : nvrOptions[0]?.nvr.id || '';
-  const activeTargetBuilding = tree.buildings.some(building => building.id === targetBuilding)
-    ? targetBuilding
-    : tree.buildings[0]?.id || '';
 
   /** Clears only the filters that would hide a camera of this NVR after creating it. */
   function revealCamera(buildingId, nvrId) {
@@ -185,58 +230,6 @@ export default function Inventory({ inventory, onSaved, onDirtyChange, onBusyCha
     setNvrFilter(previous => (previous && previous !== nvrId ? '' : previous));
   }
 
-  function addBuilding() {
-    const id = newId();
-    setBuildingQuery('');
-    change(next => { next.buildings.push({ id, name: '', nvrs: [] }); });
-    beginEdit(id);
-  }
-
-  function addNvr(buildingId) {
-    const target = buildingId || activeTargetBuilding;
-    const index = tree.buildings.findIndex(building => building.id === target);
-    if (index < 0) return;
-    const id = newId();
-    setBuildingQuery('');
-    change(next => { next.buildings[index].nvrs.push({ id, name: '', cameras: [] }); });
-    beginEdit(id);
-  }
-
-  function addCamera(nvrId) {
-    for (const [bi, building] of tree.buildings.entries()) {
-      const ni = building.nvrs.findIndex(nvr => nvr.id === nvrId);
-      if (ni < 0) continue;
-      const id = newId();
-      revealCamera(building.id, nvrId);
-      change(next => { next.buildings[bi].nvrs[ni].cameras.push({ id, name: '', active: true }); });
-      setView('cameras');
-      beginEdit(id);
-      return;
-    }
-  }
-
-  function quickAddCameras(nvrId) {
-    const prefix = draft.prefix.trim() || 'Cámara';
-    const quantity = Math.min(32, Math.max(1, Number.parseInt(draft.quantity, 10) || 1));
-    for (const [bi, building] of tree.buildings.entries()) {
-      const ni = building.nvrs.findIndex(nvr => nvr.id === nvrId);
-      if (ni < 0) continue;
-      const createdIds = Array.from({ length: quantity }, () => newId());
-      change(next => {
-        const target = next.buildings[bi].nvrs[ni];
-        for (const id of createdIds) {
-          const number = String(target.cameras.length + 1).padStart(2, '0');
-          target.cameras.push({ id, name: `${prefix} ${number}`, active: true });
-        }
-      });
-      revealCamera(building.id, nvrId);
-      setView('cameras');
-      // Quick add already names every camera, so only the first one is scrolled into view.
-      if (createdIds[0]) setFocusId(createdIds[0]);
-      return;
-    }
-  }
-
   function showCameras({ buildingId = '', nvrId = '' } = {}) {
     setBuildingFilter(buildingId);
     setNvrFilter(nvrId);
@@ -244,38 +237,322 @@ export default function Inventory({ inventory, onSaved, onDirtyChange, onBusyCha
     setView('cameras');
   }
 
-  function revealMissing(current, viewName) {
-    const unnamed = unnamedNodes(current);
-    setView(viewName);
-    setBuildingQuery('');
-    if (viewName === 'cameras') {
-      setCameraQuery('');
-      setBuildingFilter('');
-      setNvrFilter('');
-      setStatusFilter('all');
-    }
-    setEditingIds(previous => {
-      const next = new Set(previous);
-      for (const node of unnamed) next.add(node.id);
-      return next;
+  function clearFilters() {
+    setCameraQuery('');
+    setBuildingFilter('');
+    setNvrFilter('');
+    setStatusFilter('all');
+  }
+
+  function closeSheet() {
+    setSheet(null);
+    setSheetError('');
+  }
+
+  function updateSheetField(key, value) {
+    setSheetError('');
+    setSheet(previous => (previous
+      ? { ...previous, form: { ...previous.form, [key]: value } }
+      : previous));
+  }
+
+  function openCreateBuilding() {
+    setSheetError('');
+    setSheet({ mode: 'create-building', form: { name: '', location: '' } });
+  }
+
+  function openEditBuilding(building) {
+    setSheetError('');
+    setSheet({
+      mode: 'edit-building',
+      targetId: building.id,
+      form: { name: building.name, location: building.location || '' },
     });
-    if (unnamed[0]) setFocusId(unnamed[0].id);
+  }
+
+  function openCreateNvr(buildingId) {
+    const fallback = buildingId || tree.buildings[0]?.id || '';
+    setSheetError('');
+    setSheet({ mode: 'create-nvr', form: { buildingId: fallback, name: '', ip: '', location: '' } });
+  }
+
+  function openEditNvr(building, nvr) {
+    setSheetError('');
+    setSheet({
+      mode: 'edit-nvr',
+      targetId: nvr.id,
+      buildingId: building.id,
+      form: { buildingId: building.id, name: nvr.name, ip: nvr.ip || '', location: nvr.location || '' },
+    });
+  }
+
+  function openCreateCamera(nvrId) {
+    const fallback = nvrId || activeTargetNvr;
+    setSheetError('');
+    setSheet({
+      mode: 'create-camera',
+      form: { nvrId: fallback, name: '', ip: '', location: '', active: true },
+    });
+  }
+
+  function openEditCamera(building, nvr, camera) {
+    setSheetError('');
+    setSheet({
+      mode: 'edit-camera',
+      targetId: camera.id,
+      buildingId: building.id,
+      nvrId: nvr.id,
+      form: { name: camera.name, ip: camera.ip || '', location: camera.location || '', active: camera.active },
+    });
+  }
+
+  /** Sheet changes stay local in the tree; server persistence happens on the form submit. */
+  function submitSheet() {
+    if (!sheet) return;
+    const { mode, form } = sheet;
+    const group = mode.slice(mode.indexOf('-') + 1);
+    const name = form.name.trim();
+    if (!name) {
+      setSheetError(SHEET_NAME_ERROR[group] || 'Completa el nombre para continuar.');
+      return;
+    }
+    const location = (form.location || '').trim();
+    const ip = (form.ip || '').trim();
+
+    if (mode === 'create-building') {
+      const id = newId();
+      change(next => {
+        const building = { id, name, nvrs: [] };
+        optionalText(building, 'location', location);
+        next.buildings.push(building);
+      });
+      setBuildingQuery('');
+    } else if (mode === 'edit-building') {
+      change(next => {
+        const building = next.buildings.find(item => item.id === sheet.targetId);
+        if (!building) return;
+        building.name = name;
+        optionalText(building, 'location', location);
+      });
+    } else if (mode === 'create-nvr') {
+      const buildingId = tree.buildings.some(item => item.id === form.buildingId)
+        ? form.buildingId
+        : tree.buildings[0]?.id || '';
+      if (!buildingId) {
+        setSheetError('Agrega un edificio antes de registrar un NVR.');
+        return;
+      }
+      const id = newId();
+      change(next => {
+        const building = next.buildings.find(item => item.id === buildingId);
+        if (!building) return;
+        const nvr = { id, name, cameras: [] };
+        optionalText(nvr, 'ip', ip);
+        optionalText(nvr, 'location', location);
+        building.nvrs.push(nvr);
+      });
+      setBuildingQuery('');
+    } else if (mode === 'edit-nvr') {
+      change(next => {
+        const source = next.buildings.find(item => item.id === sheet.buildingId);
+        const index = source ? source.nvrs.findIndex(item => item.id === sheet.targetId) : -1;
+        if (!source || index < 0) return;
+        const nvr = source.nvrs[index];
+        nvr.name = name;
+        optionalText(nvr, 'ip', ip);
+        optionalText(nvr, 'location', location);
+        const destination = next.buildings.find(item => item.id === form.buildingId);
+        if (destination && destination.id !== source.id) {
+          source.nvrs.splice(index, 1);
+          destination.nvrs.push(nvr);
+        }
+      });
+    } else if (mode === 'create-camera') {
+      const nvrId = nvrOptions.some(option => option.nvr.id === form.nvrId)
+        ? form.nvrId
+        : nvrOptions[0]?.nvr.id || '';
+      const target = nvrId ? findNvr(tree, nvrId) : null;
+      if (!nvrId || !target) {
+        setSheetError('Agrega un NVR antes de registrar cámaras.');
+        return;
+      }
+      const id = newId();
+      change(next => {
+        const match = findNvr(next, nvrId);
+        if (!match) return;
+        const camera = { id, name, active: Boolean(form.active) };
+        optionalText(camera, 'ip', ip);
+        optionalText(camera, 'location', location);
+        match.nvr.cameras.push(camera);
+      });
+      revealCamera(target.building.id, target.nvr.id);
+      setView('cameras');
+      setTargetNvr(nvrId);
+    } else if (mode === 'edit-camera') {
+      change(next => {
+        const target = findNvr(next, sheet.nvrId);
+        const camera = target ? target.nvr.cameras.find(item => item.id === sheet.targetId) : null;
+        if (!camera) return;
+        camera.name = name;
+        camera.active = Boolean(form.active);
+        optionalText(camera, 'ip', ip);
+        optionalText(camera, 'location', location);
+      });
+    }
+
+    closeSheet();
+    if (sheetCreate) {
+      onNotify?.('info', 'Registro agregado', 'Usa Guardar inventario en la barra inferior para persistirlo.');
+    }
+  }
+
+  function onSheetKeyDown(event) {
+    if (event.key !== 'Enter') return;
+    const tag = event.target?.tagName;
+    if (tag === 'BUTTON' || tag === 'TEXTAREA' || event.target?.type === 'checkbox') return;
+    event.preventDefault();
+    submitSheet();
+  }
+
+  function quickAddCameras(nvrId) {
+    const prefix = draft.prefix.trim() || 'Cámara';
+    const quantity = Math.min(32, Math.max(1, Number.parseInt(draft.quantity, 10) || 1));
+    for (const building of tree.buildings) {
+      const ni = building.nvrs.findIndex(nvr => nvr.id === nvrId);
+      if (ni < 0) continue;
+      const createdIds = Array.from({ length: quantity }, () => newId());
+      change(next => {
+        const target = next.buildings
+          .find(item => item.id === building.id)
+          ?.nvrs.find(nvr => nvr.id === nvrId);
+        if (!target) return;
+        for (const id of createdIds) {
+          const number = String(target.cameras.length + 1).padStart(2, '0');
+          target.cameras.push({ id, name: `${prefix} ${number}`, active: true });
+        }
+      });
+      revealCamera(building.id, nvrId);
+      setView('cameras');
+      return;
+    }
+  }
+
+  function setCameraActive(cameraId, active) {
+    change(next => {
+      for (const building of next.buildings) {
+        for (const nvr of building.nvrs) {
+          const camera = nvr.cameras.find(item => item.id === cameraId);
+          if (camera) {
+            camera.active = active;
+            return;
+          }
+        }
+      }
+    });
+  }
+
+  function removeBuilding(buildingId) {
+    change(next => {
+      const index = next.buildings.findIndex(building => building.id === buildingId);
+      if (index >= 0) next.buildings.splice(index, 1);
+    });
+    setBuildingFilter(previous => (previous === buildingId ? '' : previous));
+  }
+
+  function removeNvr(buildingId, nvrId) {
+    change(next => {
+      const building = next.buildings.find(item => item.id === buildingId);
+      const index = building ? building.nvrs.findIndex(nvr => nvr.id === nvrId) : -1;
+      if (index >= 0) building.nvrs.splice(index, 1);
+    });
+    setNvrFilter(previous => (previous === nvrId ? '' : previous));
+  }
+
+  function removeCamera(cameraId) {
+    change(next => {
+      for (const building of next.buildings) {
+        for (const nvr of building.nvrs) {
+          const index = nvr.cameras.findIndex(camera => camera.id === cameraId);
+          if (index >= 0) {
+            nvr.cameras.splice(index, 1);
+            return;
+          }
+        }
+      }
+    });
+  }
+
+  function requestDeleteBuilding(buildingId) {
+    const building = tree.buildings.find(item => item.id === buildingId);
+    if (!building) return;
+    const cameras = building.nvrs.reduce((sum, nvr) => sum + nvr.cameras.length, 0);
+    if (!building.nvrs.length && !cameras) {
+      removeBuilding(buildingId);
+      return;
+    }
+    const index = tree.buildings.indexOf(building);
+    setConfirm({
+      title: 'Eliminar edificio',
+      description: `Se eliminará ${buildingLabel(building, index)} con ${building.nvrs.length} ${building.nvrs.length === 1 ? 'NVR' : 'NVRs'} y ${cameras} ${cameras === 1 ? 'cámara' : 'cámaras'}. El cambio se aplica al guardar el inventario.`,
+      confirmLabel: 'Eliminar edificio',
+      tone: 'danger',
+      onConfirm: () => removeBuilding(buildingId),
+    });
+  }
+
+  function requestDeleteNvr(buildingId, nvr) {
+    if (!nvr.cameras.length) {
+      removeNvr(buildingId, nvr.id);
+      return;
+    }
+    const building = tree.buildings.find(item => item.id === buildingId);
+    const ni = building ? building.nvrs.indexOf(nvr) : -1;
+    setConfirm({
+      title: 'Eliminar NVR',
+      description: `Se eliminará ${nvrLabel(nvr, ni < 0 ? 0 : ni)} con ${nvr.cameras.length} ${nvr.cameras.length === 1 ? 'cámara' : 'cámaras'}. El cambio se aplica al guardar el inventario.`,
+      confirmLabel: 'Eliminar NVR',
+      tone: 'danger',
+      onConfirm: () => removeNvr(buildingId, nvr.id),
+    });
+  }
+
+  async function copyIp(ip) {
+    try {
+      await navigator.clipboard?.writeText(ip);
+    } catch {
+      // Clipboard access is optional: the IP stays visible for manual copying.
+    }
+    onNotify?.('info', 'IP copiada', `La dirección ${ip} se copió al portapapeles.`);
   }
 
   function discard() {
-    if (typeof window !== 'undefined' && !window.confirm('¿Descartar todos los cambios sin guardar del inventario?')) return;
     setTree(structuredClone(inventory));
-    setEditingIds(new Set());
     setError('');
     setSaved(false);
+  }
+
+  function requestDiscard() {
+    setConfirm({
+      title: 'Descartar cambios',
+      description: 'Se descartarán los cambios sin guardar y el inventario volverá al último estado confirmado por el servidor.',
+      confirmLabel: 'Descartar cambios',
+      tone: 'danger',
+      onConfirm: discard,
+    });
   }
 
   async function save(event) {
     event.preventDefault();
     const missing = missingNamesView(tree);
     if (missing) {
-      revealMissing(tree, missing);
       setError(NAME_ERROR);
+      const unnamed = firstUnnamedNode(tree);
+      if (unnamed) {
+        setView(unnamed.type === 'camera' ? 'cameras' : 'infrastructure');
+        if (unnamed.type === 'building') openEditBuilding(unnamed.building);
+        else if (unnamed.type === 'nvr') openEditNvr(unnamed.building, unnamed.nvr);
+        else openEditCamera(unnamed.building, unnamed.nvr, unnamed.camera);
+      }
       return;
     }
     setBusy(true);
@@ -297,10 +574,9 @@ export default function Inventory({ inventory, onSaved, onDirtyChange, onBusyCha
       ...building.nvrs.flatMap(nvr => [nvr.name, nvr.ip, nvr.location])];
     return matches(buildingQuery, fields);
   });
-  const flattenedNvrs = tree.buildings.flatMap((building, bi) => building.nvrs.map((nvr, ni) => ({ building, nvr, bi, ni })));
-  const visibleNvrs = flattenedNvrs.filter(({ building, nvr }) =>
+  const visibleNvrs = nvrOptions.filter(({ building, nvr }) =>
     matches(buildingQuery, [nvr.name, nvr.ip, nvr.location, building.name, building.location]));
-  const cameraRows = flattenedNvrs.flatMap(({ building, nvr, bi, ni }) =>
+  const cameraRows = nvrOptions.flatMap(({ building, nvr, bi, ni }) =>
     nvr.cameras.map((camera, ci) => ({ building, nvr, camera, bi, ni, ci })));
   const visibleCameras = cameraRows.filter(({ building, nvr, camera }) =>
     (buildingFilter === '' || building.id === buildingFilter)
@@ -312,317 +588,658 @@ export default function Inventory({ inventory, onSaved, onDirtyChange, onBusyCha
     ? nvrOptions
     : nvrOptions.filter(option => option.building.id === buildingFilter);
 
-  function clearFilters() {
-    setCameraQuery('');
-    setBuildingFilter('');
-    setNvrFilter('');
-    setStatusFilter('all');
-  }
+  const sheetMode = sheet?.mode || '';
+  const sheetForm = sheet?.form || {};
+  const sheetMeta = SHEET_META[sheetMode] || { title: '', description: '', submit: 'Guardar' };
+  const sheetGroup = sheetMode.slice(sheetMode.indexOf('-') + 1);
+  const sheetCreate = sheetMode.startsWith('create-');
+  const sheetBuildingValue = tree.buildings.some(building => building.id === sheetForm.buildingId)
+    ? sheetForm.buildingId
+    : tree.buildings[0]?.id || '';
+  const sheetNvrValue = nvrOptions.some(option => option.nvr.id === sheetForm.nvrId)
+    ? sheetForm.nvrId
+    : nvrOptions[0]?.nvr.id || '';
+  const sheetNvrContext = sheet?.nvrId ? findNvr(tree, sheet.nvrId) : null;
+  const sheetContextLabel = sheetNvrContext
+    ? `${nvrLabel(sheetNvrContext.nvr, sheetNvrContext.building.nvrs.indexOf(sheetNvrContext.nvr))} · ${buildingLabel(sheetNvrContext.building, tree.buildings.indexOf(sheetNvrContext.building))}`
+    : '';
 
-  return <form onSubmit={save} className="space-y-4">
-    <div className="hero">
-      <h1>Inventario</h1>
-      <span className="inv-summary">
-        {tree.buildings.length} edif. · {totalNvrs} NVR · {totals.active} activas · {totals.inactive} {totals.inactive === 1 ? 'inactiva' : 'inactivas'}
-      </span>
-    </div>
-    {error && <p role="alert" className="error">{error}</p>}
-    {saved && <p role="status" className="success">Inventario guardado en el servidor.</p>}
-    <div className="inv-view-bar">
-      <div className="segmented" aria-label="Vistas de inventario">
-        <button type="button" aria-pressed={view === 'infrastructure'}
-          onClick={() => setView('infrastructure')}>Edificios y NVRs · {tree.buildings.length}/{totalNvrs}</button>
-        <button type="button" aria-pressed={view === 'cameras'}
-          onClick={() => setView('cameras')}>Cámaras · {totals.total}</button>
-      </div>
-    </div>
-    <fieldset disabled={busy} className="space-y-4">
-      {view === 'infrastructure' && <>
-        <div className="inv-toolbar">
-          <div className="capture-search">
-            <label className="sr-only" htmlFor="inventory-search">Buscar en edificios y NVRs</label>
-            <input id="inventory-search" type="search" autoComplete="off" value={buildingQuery}
-              placeholder="Buscar edificio, NVR, IP o ubicación…"
-              onChange={event => setBuildingQuery(event.target.value)} />
-            {buildingQuery && <button type="button" className="chip chip-clear" onClick={() => setBuildingQuery('')}>Limpiar</button>}
-          </div>
-          <button type="button" className="primary" onClick={addBuilding}>+ Agregar edificio</button>
+  const sheetFooter = sheet ? (
+    <>
+      <Button variant="secondary" onClick={closeSheet}>Cancelar</Button>
+      <Button variant="primary" onClick={submitSheet}>{sheetMeta.submit}</Button>
+    </>
+  ) : null;
+
+  return (
+    <>
+      <form onSubmit={save} className="space-y-4">
+        <PageHeader
+          title="Inventario de videovigilancia"
+          description="Administra edificios, grabadores NVR y cámaras activas del sistema."
+          badge={
+            <Badge tone="neutral">
+              {tree.buildings.length} edif. · {totalNvrs} NVR · {totals.active} {totals.active === 1 ? 'activa' : 'activas'} · {totals.inactive} {totals.inactive === 1 ? 'inactiva' : 'inactivas'}
+            </Badge>
+          }
+          actions={view === 'infrastructure'
+            ? (
+              <Button variant="primary" disabled={busy} onClick={openCreateBuilding}>
+                <Building2 className="h-4 w-4" aria-hidden="true" />
+                <span>+ Agregar edificio</span>
+              </Button>
+            )
+            : totalNvrs
+              ? (
+                <Button variant="primary" disabled={busy} onClick={() => openCreateCamera(activeTargetNvr)}>
+                  <Camera className="h-4 w-4" aria-hidden="true" />
+                  <span>+ Agregar cámara</span>
+                </Button>
+              )
+              : null}
+        />
+
+        {error && (
+          <p role="alert" className="m-0 rounded-[8px] border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm font-medium text-red-700">
+            {error}
+          </p>
+        )}
+        {saved && (
+          <p role="status" className="m-0 rounded-[8px] border border-green-200 bg-green-50 px-3.5 py-2.5 text-sm font-medium text-green-800">
+            Inventario guardado en el servidor.
+          </p>
+        )}
+
+        <div className="segmented" role="group" aria-label="Vistas de inventario">
+          <button type="button" aria-pressed={view === 'infrastructure'}
+            onClick={() => setView('infrastructure')}>
+            Edificios y NVRs · {tree.buildings.length}/{totalNvrs}
+          </button>
+          <button type="button" aria-pressed={view === 'cameras'}
+            onClick={() => setView('cameras')}>
+            Cámaras · {totals.total}
+          </button>
         </div>
-        {!tree.buildings.length && <div className="panel space-y-2 py-8 text-center">
-          <h2>Configura tu primera ubicación</h2>
-          <p className="muted">Agrega un edificio y luego su NVR para comenzar a registrar cámaras.</p>
-        </div>}
-        {Boolean(tree.buildings.length) && <section className="data-table-card">
-          <div className="inv-section-head">
-            <h2>Edificios</h2>
-            <span className="building-count">{tree.buildings.length} {tree.buildings.length === 1 ? 'edificio' : 'edificios'}</span>
-          </div>
-          <table className="inv-table">
-            <thead><tr>
-              <th>Edificio</th><th>Ubicación</th><th>NVRs</th><th>Cámaras</th><th className="text-right">Acciones</th>
-            </tr></thead>
-            <tbody>
-              {!visibleBuildings.length && <tr><td colSpan={5} className="inv-empty-cell">Sin edificios que coincidan con la búsqueda.</td></tr>}
-              {visibleBuildings.map(building => {
-                const bi = tree.buildings.indexOf(building);
-                const buildingCount = counting(building.nvrs.flatMap(nvr => nvr.cameras));
-                const editing = isEditing(building);
-                return <tr key={building.id} className={editing ? 'inv-row-editing' : undefined}>
-                  <td>
-                    {editing
-                      ? <input aria-label={`Nombre del edificio ${bi + 1}`} required maxLength={120} value={building.name}
-                        placeholder="Ej. Edificio Administrativo" data-node-focus={building.id}
-                        onChange={event => change(next => { next.buildings[bi].name = event.target.value; })} />
-                      : <strong className="inv-read-cell">{building.name}</strong>}
-                  </td>
-                  <td>
-                    {editing
-                      ? <input aria-label={`Ubicación del edificio ${bi + 1}`} maxLength={120} value={building.location || ''}
-                        placeholder="Ej. Campus norte"
-                        onChange={event => editOptional(bi, undefined, undefined, 'location', event.target.value)} />
-                      : building.location
-                        ? <span className="inv-read-cell">{building.location}</span>
-                        : <span className="inv-empty-val">—</span>}
-                  </td>
-                  <td className="tabular-nums">{building.nvrs.length} {building.nvrs.length === 1 ? 'NVR' : 'NVRs'}</td>
-                  <td className="tabular-nums whitespace-nowrap">{buildingCount.active}/{buildingCount.total} activas</td>
-                  <td>
-                    <div className="row-actions">
-                      {editing
-                        ? <button type="button" className="secondary inv-action" onClick={() => finishEdit(building)}>Listo</button>
-                        : <button type="button" className="secondary inv-action" aria-label={`Editar edificio ${building.name}`}
-                          onClick={() => beginEdit(building.id)}>Editar</button>}
-                      <button type="button" className="secondary inv-action" onClick={() => addNvr(building.id)}>+ NVR</button>
-                      <button type="button" className="secondary inv-action" onClick={() => showCameras({ buildingId: building.id })}>Ver cámaras</button>
-                      <button type="button" className="danger-link" onClick={() => {
-                        if (building.nvrs.length && !window.confirm(`¿Eliminar ${building.name || 'el edificio'} con ${building.nvrs.length} NVR y ${buildingCount.total} cámaras?`)) return;
-                        change(next => { next.buildings.splice(bi, 1); });
-                      }}>Eliminar edificio</button>
+
+        <fieldset disabled={busy} className="m-0 min-w-0 space-y-4 border-0 p-0">
+          {view === 'infrastructure' && (
+            <>
+              <Card className="p-3.5" aria-label="Buscar en edificios y NVRs">
+                <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="relative min-w-0 flex-1 sm:max-w-md">
+                    <label className="sr-only" htmlFor="inventory-search">Buscar en edificios y NVRs</label>
+                    <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" aria-hidden="true" />
+                    <input id="inventory-search" type="search" autoComplete="off" value={buildingQuery}
+                      placeholder="Buscar edificio, NVR, IP o ubicación…"
+                      onChange={event => setBuildingQuery(event.target.value)}
+                      className="ui-input pl-9 pr-20" />
+                    {buildingQuery && (
+                      <button type="button" onClick={() => setBuildingQuery('')}
+                        className="absolute right-2 top-1/2 inline-flex -translate-y-1/2 cursor-pointer items-center gap-1 rounded-[6px] px-2 py-1 text-xs font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-900">
+                        <X className="h-3 w-3" aria-hidden="true" />
+                        <span>Limpiar</span>
+                      </button>
+                    )}
+                  </div>
+                  <Button variant="primary" onClick={openCreateBuilding}>
+                    <Building2 className="h-4 w-4" aria-hidden="true" />
+                    <span>+ Agregar edificio</span>
+                  </Button>
+                </div>
+              </Card>
+
+              <Card className="overflow-hidden">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-3">
+                  <h2 className="m-0 text-sm font-semibold text-slate-900">Edificios</h2>
+                  <span className="text-xs font-medium tabular-nums text-slate-500">
+                    {tree.buildings.length} {tree.buildings.length === 1 ? 'edificio' : 'edificios'}
+                  </span>
+                </div>
+                {!tree.buildings.length ? (
+                  <EmptyState
+                    className="rounded-none border-0"
+                    icon={Building2}
+                    title="Configura tu primera ubicación"
+                    description="Agrega un edificio y luego su NVR para comenzar a registrar cámaras."
+                    action={
+                      <Button variant="primary" onClick={openCreateBuilding}>
+                        <Building2 className="h-4 w-4" aria-hidden="true" />
+                        <span>+ Agregar edificio</span>
+                      </Button>
+                    }
+                  />
+                ) : !visibleBuildings.length ? (
+                  <EmptyState
+                    className="rounded-none border-0"
+                    icon={Search}
+                    title="Sin edificios que coincidan con la búsqueda"
+                    description="Ajusta el término de búsqueda para consultar otros edificios y grabadores."
+                    action={<Button variant="secondary" onClick={() => setBuildingQuery('')}>Limpiar búsqueda</Button>}
+                  />
+                ) : (
+                  <div className="data-table-scroll">
+                    <table className="inv-table">
+                      <thead>
+                        <tr>
+                          <th scope="col">Edificio</th>
+                          <th scope="col">Ubicación</th>
+                          <th scope="col">NVRs</th>
+                          <th scope="col">Cámaras</th>
+                          <th scope="col" className="text-right">Acciones</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {visibleBuildings.map(building => {
+                          const bi = tree.buildings.indexOf(building);
+                          const buildingCount = counting(building.nvrs.flatMap(nvr => nvr.cameras));
+                          const label = buildingLabel(building, bi);
+                          return (
+                            <tr key={building.id}>
+                              <td className="whitespace-nowrap">
+                                <strong className="inv-read-cell">{label}</strong>
+                              </td>
+                              <td>
+                                {building.location
+                                  ? <span className="inv-read-cell">{building.location}</span>
+                                  : <span className="inv-empty-val">—</span>}
+                              </td>
+                              <td className="whitespace-nowrap tabular-nums">
+                                {building.nvrs.length} {building.nvrs.length === 1 ? 'NVR' : 'NVRs'}
+                              </td>
+                              <td className="whitespace-nowrap tabular-nums">
+                                {buildingCount.active}/{buildingCount.total} activas
+                              </td>
+                              <td className="text-right whitespace-nowrap">
+                                <DropdownMenu
+                                  label={`Acciones para edificio ${label}`}
+                                  items={[
+                                    { key: 'edit', label: 'Editar edificio', icon: Pencil, onSelect: () => openEditBuilding(building) },
+                                    { key: 'add-nvr', label: 'Agregar NVR', icon: Server, onSelect: () => openCreateNvr(building.id) },
+                                    { key: 'view', label: 'Ver cámaras', icon: Eye, onSelect: () => showCameras({ buildingId: building.id }) },
+                                    { type: 'separator' },
+                                    { key: 'delete', label: 'Eliminar edificio', icon: Trash2, danger: true, onSelect: () => requestDeleteBuilding(building.id) },
+                                  ]}
+                                />
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </Card>
+
+              <Card className="overflow-hidden">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-3">
+                  <div className="flex items-center gap-2">
+                    <h2 className="m-0 text-sm font-semibold text-slate-900">NVRs / Grabadores</h2>
+                    <span className="text-xs font-medium tabular-nums text-slate-500">{totalNvrs}</span>
+                  </div>
+                  <Button variant="secondary" size="sm" disabled={!tree.buildings.length} onClick={() => openCreateNvr('')}>
+                    <Server className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>+ Agregar NVR</span>
+                  </Button>
+                </div>
+                {!totalNvrs ? (
+                  <EmptyState
+                    className="rounded-none border-0"
+                    icon={Server}
+                    title="Sin NVRs registrados"
+                    description="Agrega un NVR a un edificio para continuar."
+                    action={
+                      <Button variant="secondary" disabled={!tree.buildings.length} onClick={() => openCreateNvr('')}>
+                        <Server className="h-4 w-4" aria-hidden="true" />
+                        <span>+ Agregar NVR</span>
+                      </Button>
+                    }
+                  />
+                ) : !visibleNvrs.length ? (
+                  <EmptyState
+                    className="rounded-none border-0"
+                    icon={Search}
+                    title="Sin NVRs que coincidan con la búsqueda"
+                    description="Ajusta el término de búsqueda para consultar otros grabadores."
+                    action={<Button variant="secondary" onClick={() => setBuildingQuery('')}>Limpiar búsqueda</Button>}
+                  />
+                ) : (
+                  <div className="data-table-scroll">
+                    <table className="inv-table">
+                      <thead>
+                        <tr>
+                          <th scope="col">Edificio</th>
+                          <th scope="col">NVR / Grabador</th>
+                          <th scope="col">IP</th>
+                          <th scope="col">Ubicación</th>
+                          <th scope="col">Cámaras</th>
+                          <th scope="col" className="text-right">Acciones</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {visibleNvrs.map(({ building, nvr, bi, ni }) => {
+                          const nvrCount = counting(nvr.cameras);
+                          const label = nvrLabel(nvr, ni);
+                          return (
+                            <tr key={nvr.id}>
+                              <td className="whitespace-nowrap">
+                                <span className="inv-read-cell">{buildingLabel(building, bi)}</span>
+                              </td>
+                              <td className="whitespace-nowrap">
+                                <strong className="inv-read-cell">{label}</strong>
+                              </td>
+                              <td>
+                                <IpCopyButton ip={nvr.ip} emptyFallback={<span className="inv-empty-val">—</span>} />
+                              </td>
+                              <td>
+                                {nvr.location
+                                  ? <span className="inv-read-cell">{nvr.location}</span>
+                                  : <span className="inv-empty-val">—</span>}
+                              </td>
+                              <td className="whitespace-nowrap tabular-nums">
+                                {nvrCount.active}/{nvrCount.total} activas
+                              </td>
+                              <td className="text-right whitespace-nowrap">
+                                <DropdownMenu
+                                  label={`Acciones para NVR ${label}`}
+                                  items={[
+                                    { key: 'edit', label: 'Editar NVR', icon: Pencil, onSelect: () => openEditNvr(building, nvr) },
+                                    { key: 'view', label: 'Ver cámaras', icon: Eye, onSelect: () => showCameras({ buildingId: building.id, nvrId: nvr.id }) },
+                                    { type: 'separator' },
+                                    { key: 'delete', label: 'Eliminar NVR', icon: Trash2, danger: true, onSelect: () => requestDeleteNvr(building.id, nvr) },
+                                  ]}
+                                />
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </Card>
+            </>
+          )}
+
+          {view === 'cameras' && (
+            !totalNvrs ? (
+              <EmptyState
+                icon={Server}
+                title="Aún no hay NVRs configurados"
+                description="Agrega un edificio y su NVR antes de registrar cámaras."
+                action={
+                  <Button variant="secondary" onClick={() => setView('infrastructure')}>
+                    <Building2 className="h-4 w-4" aria-hidden="true" />
+                    <span>Ir a Edificios y NVRs</span>
+                  </Button>
+                }
+              />
+            ) : (
+              <>
+                <Card className="p-3.5" aria-label="Buscar y filtrar cámaras">
+                  <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
+                    <div className="relative min-w-0 flex-1 lg:max-w-md">
+                      <label className="sr-only" htmlFor="inventory-camera-search">Buscar cámaras</label>
+                      <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" aria-hidden="true" />
+                      <input id="inventory-camera-search" type="search" autoComplete="off" value={cameraQuery}
+                        placeholder="Buscar cámara, IP, ubicación, NVR o edificio…"
+                        onChange={event => setCameraQuery(event.target.value)}
+                        className="ui-input pl-9 pr-20" />
+                      {cameraQuery && (
+                        <button type="button" onClick={() => setCameraQuery('')}
+                          className="absolute right-2 top-1/2 inline-flex -translate-y-1/2 cursor-pointer items-center gap-1 rounded-[6px] px-2 py-1 text-xs font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-900">
+                          <X className="h-3 w-3" aria-hidden="true" />
+                          <span>Limpiar</span>
+                        </button>
+                      )}
                     </div>
-                  </td>
-                </tr>;
-              })}
-            </tbody>
-          </table>
-        </section>}
-        <section className="data-table-card">
-          <div className="inv-section-head">
-            <h2>NVRs / Grabadores</h2>
-            <div className="inv-section-tools">
-              {Boolean(tree.buildings.length) && <label className="inv-select-field">Edificio destino
-                <select aria-label="Edificio destino para nuevos NVRs" value={activeTargetBuilding}
-                  onChange={event => setTargetBuilding(event.target.value)}>
-                  {tree.buildings.map((building, index) => <option key={building.id} value={building.id}>{building.name || `Edificio ${index + 1}`}</option>)}
-                </select>
-              </label>}
-              <button type="button" className="secondary inv-action" disabled={!tree.buildings.length}
-                onClick={() => addNvr()}>+ Agregar NVR</button>
-            </div>
-          </div>
-          {!totalNvrs
-            ? <p className="inv-empty">Sin NVRs registrados. Agrega un NVR a un edificio para continuar.</p>
-            : <table className="inv-table">
-              <thead><tr>
-                <th>Edificio</th><th>NVR / Grabador</th><th>IP</th><th>Ubicación</th><th>Cámaras</th><th className="text-right">Acciones</th>
-              </tr></thead>
-              <tbody>
-                {!visibleNvrs.length && <tr><td colSpan={6} className="inv-empty-cell">Sin NVRs que coincidan con la búsqueda.</td></tr>}
-                {visibleNvrs.map(({ building, nvr, bi, ni }) => {
-                  const nvrCount = counting(nvr.cameras);
-                  const editing = isEditing(nvr);
-                  return <tr key={nvr.id} className={editing ? 'inv-row-editing' : undefined}>
-                    <td className="muted inv-cell-text">{buildingLabel(building, bi)}</td>
-                    <td>
-                      {editing
-                        ? <input aria-label={`Nombre del NVR ${nvrLabel(nvr, ni)}`} required maxLength={120}
-                          value={nvr.name} placeholder="Ej. NVR-Recepción" data-node-focus={nvr.id}
-                          onChange={event => change(next => { next.buildings[bi].nvrs[ni].name = event.target.value; })} />
-                        : <strong className="inv-read-cell">{nvrLabel(nvr, ni)}</strong>}
-                    </td>
-                    <td>
-                      {editing
-                        ? <input className="input-mono" aria-label={`IP del NVR ${nvrLabel(nvr, ni)}`}
-                          maxLength={64} value={nvr.ip || ''} placeholder="192.168.1.10"
-                          onChange={event => editOptional(bi, ni, undefined, 'ip', event.target.value)} />
-                        : <IpButton ip={nvr.ip} />}
-                    </td>
-                    <td>
-                      {editing
-                        ? <input aria-label={`Ubicación del NVR ${nvrLabel(nvr, ni)}`}
-                          maxLength={120} value={nvr.location || ''} placeholder="Rack / Site"
-                          onChange={event => editOptional(bi, ni, undefined, 'location', event.target.value)} />
-                        : nvr.location
-                          ? <span className="inv-read-cell">{nvr.location}</span>
-                          : <span className="inv-empty-val">—</span>}
-                    </td>
-                    <td className="tabular-nums whitespace-nowrap">{nvrCount.active}/{nvrCount.total} activas</td>
-                    <td>
-                      <div className="row-actions">
-                        {editing
-                          ? <button type="button" className="secondary inv-action" onClick={() => finishEdit(nvr)}>Listo</button>
-                          : <button type="button" className="secondary inv-action" aria-label={`Editar NVR ${nvrLabel(nvr, ni)}`}
-                            onClick={() => beginEdit(nvr.id)}>Editar</button>}
-                        <button type="button" className="secondary inv-action"
-                          onClick={() => showCameras({ buildingId: building.id, nvrId: nvr.id })}>Ver cámaras</button>
-                        <button type="button" className="danger-link" onClick={() => {
-                          if (nvr.cameras.length && !window.confirm(`¿Eliminar ${nvr.name || 'el NVR'} con ${nvr.cameras.length} cámaras?`)) return;
-                          change(next => { next.buildings[bi].nvrs.splice(ni, 1); });
-                        }}>Eliminar NVR</button>
+                    <div className="flex flex-wrap items-end gap-2.5">
+                      <div className="min-w-40">
+                        <label htmlFor="inventory-building-filter" className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                          Edificio
+                        </label>
+                        <select id="inventory-building-filter" className="ui-select"
+                          value={buildingFilter}
+                          onChange={event => { setBuildingFilter(event.target.value); setNvrFilter(''); }}>
+                          <option value="">Todos los edificios</option>
+                          {tree.buildings.map((building, index) => (
+                            <option key={building.id} value={building.id}>{buildingLabel(building, index)}</option>
+                          ))}
+                        </select>
                       </div>
-                    </td>
-                  </tr>;
-                })}
-              </tbody>
-            </table>}
-        </section>
-      </>}
-      {view === 'cameras' && <>
-        {!totalNvrs
-          ? <div className="panel space-y-3 py-8 text-center">
-            <h2>Aún no hay NVRs configurados</h2>
-            <p className="muted">Agrega un edificio y su NVR antes de registrar cámaras.</p>
-            <button type="button" className="secondary" onClick={() => setView('infrastructure')}>Ir a Edificios y NVRs</button>
+                      <div className="min-w-40">
+                        <label htmlFor="inventory-nvr-filter" className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                          NVR
+                        </label>
+                        <select id="inventory-nvr-filter" className="ui-select"
+                          value={nvrFilter}
+                          onChange={event => setNvrFilter(event.target.value)}>
+                          <option value="">Todos los NVRs</option>
+                          {filterNvrOptions.map(({ building, nvr, bi, ni }) => (
+                            <option key={nvr.id} value={nvr.id}>
+                              {nvrLabel(nvr, ni)}{buildingFilter === '' ? ` · ${buildingLabel(building, bi)}` : ''}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="min-w-32">
+                        <label htmlFor="inventory-status-filter" className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                          Estado
+                        </label>
+                        <select id="inventory-status-filter" className="ui-select"
+                          value={statusFilter}
+                          onChange={event => setStatusFilter(event.target.value)}>
+                          <option value="all">Todas</option>
+                          <option value="active">Activas</option>
+                          <option value="inactive">Inactivas</option>
+                        </select>
+                      </div>
+                      <Button variant="ghost" size="sm" disabled={!filtersActive} onClick={clearFilters}>
+                        <X className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Limpiar filtros</span>
+                      </Button>
+                    </div>
+                  </div>
+                </Card>
+
+                <Card className="p-3.5" aria-label="Agregar cámaras">
+                  <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
+                    <div className="flex flex-wrap items-end gap-2.5">
+                      <div className="min-w-56">
+                        <label htmlFor="inventory-target-nvr" className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                          NVR destino
+                        </label>
+                        <select id="inventory-target-nvr" className="ui-select"
+                          aria-label="NVR destino para nuevas cámaras"
+                          value={activeTargetNvr}
+                          onChange={event => setTargetNvr(event.target.value)}>
+                          {nvrOptions.map(({ building, nvr, bi, ni }) => (
+                            <option key={nvr.id} value={nvr.id}>
+                              {nvrLabel(nvr, ni)} · {buildingLabel(building, bi)}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="min-w-36">
+                        <label htmlFor="inventory-quick-prefix" className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                          Prefijo
+                        </label>
+                        <input id="inventory-quick-prefix" className="ui-input" maxLength={60}
+                          aria-label="Prefijo de las cámaras nuevas"
+                          value={draft.prefix} placeholder="Cámara"
+                          onChange={event => setDraft(previous => ({ ...previous, prefix: event.target.value }))} />
+                      </div>
+                      <div className="min-w-28">
+                        <label htmlFor="inventory-quick-quantity" className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                          Cantidad
+                        </label>
+                        <input id="inventory-quick-quantity" className="ui-input" type="number" min="1" max="32"
+                          aria-label="Cantidad de cámaras a crear"
+                          value={draft.quantity}
+                          onChange={event => setDraft(previous => ({ ...previous, quantity: event.target.value }))} />
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button variant="secondary" onClick={() => quickAddCameras(activeTargetNvr)}>
+                        <Cctv className="h-4 w-4" aria-hidden="true" />
+                        <span>+ Alta rápida</span>
+                      </Button>
+                      <Button variant="primary" onClick={() => openCreateCamera(activeTargetNvr)}>
+                        <Camera className="h-4 w-4" aria-hidden="true" />
+                        <span>+ Agregar cámara</span>
+                      </Button>
+                    </div>
+                  </div>
+                </Card>
+
+                <Card className="overflow-hidden">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-3">
+                    <h2 className="m-0 text-sm font-semibold text-slate-900">Cámaras</h2>
+                    <span className="text-xs font-medium tabular-nums text-slate-500">
+                      {visibleCameras.length} de {totals.total}
+                    </span>
+                  </div>
+                  {!visibleCameras.length ? (
+                    totals.total === 0 && !filtersActive ? (
+                      <EmptyState
+                        className="rounded-none border-0"
+                        icon={Cctv}
+                        title="Aún no hay cámaras registradas"
+                        description="Usa el bloque de alta rápida para agregar cámaras al NVR seleccionado."
+                        action={
+                          <Button variant="primary" onClick={() => openCreateCamera(activeTargetNvr)}>
+                            <Camera className="h-4 w-4" aria-hidden="true" />
+                            <span>+ Agregar cámara</span>
+                          </Button>
+                        }
+                      />
+                    ) : (
+                      <EmptyState
+                        className="rounded-none border-0"
+                        icon={Search}
+                        title="No hay cámaras que coincidan con los filtros"
+                        description="Ajusta la búsqueda o selecciona otro edificio, NVR o estado."
+                        action={
+                          <Button variant="secondary" disabled={!filtersActive} onClick={clearFilters}>
+                            Limpiar filtros
+                          </Button>
+                        }
+                      />
+                    )
+                  ) : (
+                    <div className="data-table-scroll">
+                      <table className="inv-table">
+                        <thead>
+                          <tr>
+                            <th scope="col">Cámara</th>
+                            <th scope="col">Edificio / NVR</th>
+                            <th scope="col">IP</th>
+                            <th scope="col">Ubicación</th>
+                            <th scope="col">Estado</th>
+                            <th scope="col" className="text-right">Acciones</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {visibleCameras.map(({ building, nvr, camera, bi, ni, ci }) => {
+                            const cameraLabel = camera.name || `${ci + 1} de ${nvrLabel(nvr, ni)}`;
+                            return (
+                              <tr key={camera.id}>
+                                <td className="whitespace-nowrap">
+                                  <strong className="inv-read-cell">{cameraLabel}</strong>
+                                </td>
+                                <td>
+                                  <div className="text-xs font-medium text-slate-800">{nvrLabel(nvr, ni)}</div>
+                                  <div className="text-xs text-slate-500">{buildingLabel(building, bi)}</div>
+                                </td>
+                                <td>
+                                  <IpCopyButton ip={camera.ip} emptyFallback={<span className="inv-empty-val">—</span>} />
+                                </td>
+                                <td>
+                                  {camera.location
+                                    ? <span className="inv-read-cell">{camera.location}</span>
+                                    : <span className="inv-empty-val">—</span>}
+                                </td>
+                                <td className="whitespace-nowrap">
+                                  <CameraStatusSwitch
+                                    camera={camera}
+                                    label={cameraLabel}
+                                    onChange={active => setCameraActive(camera.id, active)}
+                                  />
+                                </td>
+                                <td className="text-right whitespace-nowrap">
+                                  <DropdownMenu
+                                    label={`Acciones para cámara ${cameraLabel}`}
+                                    items={[
+                                      { key: 'edit', label: 'Editar cámara', icon: Pencil, onSelect: () => openEditCamera(building, nvr, camera) },
+                                      ...(camera.ip
+                                        ? [{ key: 'copy', label: 'Copiar IP', icon: Copy, onSelect: () => copyIp(camera.ip) }]
+                                        : []),
+                                      {
+                                        key: 'toggle',
+                                        label: camera.active ? 'Desactivar' : 'Activar',
+                                        icon: camera.active ? PowerOff : Power,
+                                        onSelect: () => setCameraActive(camera.id, !camera.active),
+                                      },
+                                      { type: 'separator' },
+                                      { key: 'delete', label: 'Eliminar cámara', icon: Trash2, danger: true, onSelect: () => removeCamera(camera.id) },
+                                    ]}
+                                  />
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </Card>
+              </>
+            )
+          )}
+        </fieldset>
+
+        <footer className="actionbar" aria-label="Guardar cambios del inventario">
+          <div className="min-w-0">
+            <strong className={dirty ? 'text-sm font-semibold text-amber-800' : 'text-sm font-semibold text-slate-900'}>
+              {dirty ? 'Cambios sin guardar' : 'Sin cambios pendientes'}
+            </strong>
+            <p className="m-0 mt-0.5 text-xs text-slate-600">Guardar reinicia la captura; conserva el historial.</p>
           </div>
-          : <>
-            <div className="inv-toolbar">
-              <div className="capture-search">
-                <label className="sr-only" htmlFor="inventory-camera-search">Buscar cámaras</label>
-                <input id="inventory-camera-search" type="search" autoComplete="off" value={cameraQuery}
-                  placeholder="Buscar cámara, IP, ubicación, NVR o edificio…"
-                  onChange={event => setCameraQuery(event.target.value)} />
-                {cameraQuery && <button type="button" className="chip chip-clear" onClick={() => setCameraQuery('')}>Limpiar</button>}
-              </div>
-              <div className="inv-filters">
-                <label className="inv-select-field">Edificio
-                  <select value={buildingFilter} onChange={event => { setBuildingFilter(event.target.value); setNvrFilter(''); }}>
-                    <option value="">Todos los edificios</option>
-                    {tree.buildings.map((building, index) => <option key={building.id} value={building.id}>{building.name || `Edificio ${index + 1}`}</option>)}
+          <div className="actionbar-actions">
+            <Button variant="secondary" disabled={busy || !dirty} onClick={requestDiscard}>
+              Descartar cambios
+            </Button>
+            <Button type="submit" variant="primary" disabled={busy || !dirty}>
+              {busy ? 'Guardando…' : 'Guardar inventario'}
+            </Button>
+          </div>
+        </footer>
+      </form>
+
+      <Sheet
+        open={Boolean(sheet)}
+        onClose={closeSheet}
+        title={sheetMeta.title}
+        description={sheetMeta.description}
+        footer={sheetFooter}
+      >
+        {sheet && (
+          <div className="space-y-4" onKeyDown={onSheetKeyDown}>
+            {sheetError && (
+              <p role="alert" className="m-0 rounded-[8px] border border-red-200 bg-red-50 px-3 py-2 text-sm font-medium text-red-700">
+                {sheetError}
+              </p>
+            )}
+
+            {sheetGroup === 'building' && (
+              <>
+                <SheetField id="sheet-name" label="Nombre">
+                  <input id="sheet-name" data-sheet-autofocus required maxLength={120}
+                    className={FIELD_CLASS} value={sheetForm.name || ''}
+                    placeholder="Ej. Edificio Administrativo"
+                    onChange={event => updateSheetField('name', event.target.value)} />
+                </SheetField>
+                <SheetField id="sheet-location" label="Ubicación" optional>
+                  <input id="sheet-location" maxLength={120} className={FIELD_CLASS}
+                    value={sheetForm.location || ''} placeholder="Ej. Campus norte"
+                    onChange={event => updateSheetField('location', event.target.value)} />
+                </SheetField>
+              </>
+            )}
+
+            {sheetGroup === 'nvr' && (
+              <>
+                <SheetField id="sheet-building" label="Edificio destino">
+                  <select id="sheet-building" className="ui-select"
+                    value={sheetBuildingValue}
+                    onChange={event => updateSheetField('buildingId', event.target.value)}>
+                    {tree.buildings.map((building, index) => (
+                      <option key={building.id} value={building.id}>{buildingLabel(building, index)}</option>
+                    ))}
                   </select>
+                </SheetField>
+                <SheetField id="sheet-name" label="Nombre del NVR">
+                  <input id="sheet-name" data-sheet-autofocus required maxLength={120}
+                    className={FIELD_CLASS} value={sheetForm.name || ''}
+                    placeholder="Ej. NVR-Recepción"
+                    onChange={event => updateSheetField('name', event.target.value)} />
+                </SheetField>
+                <SheetField id="sheet-ip" label="Dirección IP" optional>
+                  <input id="sheet-ip" maxLength={64} className="ui-input input-mono"
+                    value={sheetForm.ip || ''} placeholder="192.168.1.10"
+                    onChange={event => updateSheetField('ip', event.target.value)} />
+                </SheetField>
+                <SheetField id="sheet-location" label="Ubicación" optional>
+                  <input id="sheet-location" maxLength={120} className={FIELD_CLASS}
+                    value={sheetForm.location || ''} placeholder="Rack / Site"
+                    onChange={event => updateSheetField('location', event.target.value)} />
+                </SheetField>
+              </>
+            )}
+
+            {sheetGroup === 'camera' && (
+              <>
+                {sheetCreate ? (
+                  <SheetField id="sheet-nvr" label="NVR destino">
+                    <select id="sheet-nvr" className="ui-select"
+                      value={sheetNvrValue}
+                      onChange={event => updateSheetField('nvrId', event.target.value)}>
+                      {nvrOptions.map(({ building, nvr, bi, ni }) => (
+                        <option key={nvr.id} value={nvr.id}>
+                          {nvrLabel(nvr, ni)} · {buildingLabel(building, bi)}
+                        </option>
+                      ))}
+                    </select>
+                  </SheetField>
+                ) : (
+                  <p className="m-0 rounded-[8px] border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
+                    <span className="font-semibold text-slate-800">NVR asignado:</span>{' '}
+                    {sheetContextLabel || 'Sin grabador asociado'}
+                  </p>
+                )}
+                <SheetField id="sheet-name" label="Nombre de cámara">
+                  <input id="sheet-name" data-sheet-autofocus required maxLength={120}
+                    className={FIELD_CLASS} value={sheetForm.name || ''}
+                    placeholder="Ej. Acceso principal"
+                    onChange={event => updateSheetField('name', event.target.value)} />
+                </SheetField>
+                <SheetField id="sheet-ip" label="Dirección IP" optional>
+                  <input id="sheet-ip" maxLength={64} className="ui-input input-mono"
+                    value={sheetForm.ip || ''} placeholder="192.168.1.20"
+                    onChange={event => updateSheetField('ip', event.target.value)} />
+                </SheetField>
+                <SheetField id="sheet-location" label="Ubicación" optional>
+                  <input id="sheet-location" maxLength={120} className={FIELD_CLASS}
+                    value={sheetForm.location || ''} placeholder="Ej. Acceso principal"
+                    onChange={event => updateSheetField('location', event.target.value)} />
+                </SheetField>
+                <label htmlFor="sheet-active"
+                  className="flex cursor-pointer items-center gap-2 text-sm font-medium text-slate-700">
+                  <input id="sheet-active" type="checkbox" className="h-4 w-4 accent-[#2563EB]"
+                    checked={Boolean(sheetForm.active)}
+                    onChange={event => updateSheetField('active', event.target.checked)} />
+                  <span>Cámara activa</span>
                 </label>
-                <label className="inv-select-field">NVR
-                  <select value={nvrFilter} onChange={event => setNvrFilter(event.target.value)}>
-                    <option value="">Todos los NVRs</option>
-                    {filterNvrOptions.map(({ building, nvr, bi, ni }) => <option key={nvr.id} value={nvr.id}>
-                      {nvrLabel(nvr, ni)}{buildingFilter === '' ? ` · ${buildingLabel(building, bi)}` : ''}
-                    </option>)}
-                  </select>
-                </label>
-                <label className="inv-select-field">Estado
-                  <select value={statusFilter} onChange={event => setStatusFilter(event.target.value)}>
-                    <option value="all">Todas</option>
-                    <option value="active">Activas</option>
-                    <option value="inactive">Inactivas</option>
-                  </select>
-                </label>
-              </div>
-            </div>
-            <div className="inv-create-bar" aria-label="Agregar cámaras">
-              <label className="inv-select-field">NVR destino
-                <select aria-label="NVR destino para nuevas cámaras" value={activeTargetNvr}
-                  onChange={event => setTargetNvr(event.target.value)}>
-                  {nvrOptions.map(({ building, nvr, bi, ni }) => <option key={nvr.id} value={nvr.id}>
-                    {nvrLabel(nvr, ni)} · {buildingLabel(building, bi)}
-                  </option>)}
-                </select>
-              </label>
-              <button type="button" className="secondary" onClick={() => addCamera(activeTargetNvr)}>+ Agregar cámara</button>
-              <label className="inv-quick-prefix">Prefijo
-                <input aria-label="Prefijo de las cámaras nuevas" maxLength={60} value={draft.prefix}
-                  placeholder="Cámara" onChange={event => setDraft(previous => ({ ...previous, prefix: event.target.value }))} />
-              </label>
-              <label className="inv-quick-quantity">Cantidad
-                <input type="number" min="1" max="32" aria-label="Cantidad de cámaras a crear" value={draft.quantity}
-                  onChange={event => setDraft(previous => ({ ...previous, quantity: event.target.value }))} />
-              </label>
-              <button type="button" className="secondary" onClick={() => quickAddCameras(activeTargetNvr)}>+ Alta rápida</button>
-            </div>
-            <section className="data-table-card">
-              <div className="inv-section-head">
-                <h2>Cámaras</h2>
-                <span className="building-count">{visibleCameras.length} de {totals.total}</span>
-              </div>
-              {!visibleCameras.length
-                ? totals.total === 0 && !filtersActive
-                  ? <div className="inv-empty-filter">
-                    <p><strong>Aún no hay cámaras registradas.</strong></p>
-                    <p className="muted">Usa el bloque de arriba para agregar cámaras al NVR seleccionado.</p>
-                  </div>
-                  : <div className="inv-empty-filter">
-                    <p><strong>No hay cámaras que coincidan con los filtros.</strong></p>
-                    <p className="muted">Ajusta la búsqueda o selecciona otro edificio, NVR o estado.</p>
-                    <button type="button" className="secondary" onClick={clearFilters} disabled={!filtersActive}>Limpiar filtros</button>
-                  </div>
-                : <table className="inv-table">
-                  <thead><tr>
-                    <th>Cámara</th><th>Edificio / NVR</th><th>IP</th><th>Ubicación</th><th>Estado</th><th className="text-right">Acciones</th>
-                  </tr></thead>
-                  <tbody>
-                    {visibleCameras.map(({ building, nvr, camera, bi, ni, ci }) => {
-                      const editing = isEditing(camera);
-                      const cameraLabel = camera.name || `${ci + 1} de ${nvrLabel(nvr, ni)}`;
-                      return <tr key={camera.id} className={editing ? 'inv-row-editing' : undefined}
-                        data-node-focus={editing ? undefined : camera.id} tabIndex={editing ? undefined : -1}>
-                        <td>
-                          {editing
-                            ? <input aria-label={`Nombre de cámara ${cameraLabel}`}
-                              required maxLength={120} value={camera.name} placeholder="Ej. Acceso principal"
-                              data-node-focus={camera.id}
-                              onChange={event => change(next => { next.buildings[bi].nvrs[ni].cameras[ci].name = event.target.value; })} />
-                            : <strong className="inv-read-cell">{camera.name}</strong>}
-                        </td>
-                        <td className="inv-cell-text">
-                          <span className="inv-node-name">{nvrLabel(nvr, ni)}</span>
-                          <span className="inv-node-parent">{buildingLabel(building, bi)}</span>
-                        </td>
-                        <td>
-                          {editing
-                            ? <input className="input-mono" aria-label={`IP de cámara ${cameraLabel}`}
-                              maxLength={64} value={camera.ip || ''} placeholder="192.168.1.20"
-                              onChange={event => editOptional(bi, ni, ci, 'ip', event.target.value)} />
-                            : <IpButton ip={camera.ip} />}
-                        </td>
-                        <td>
-                          {editing
-                            ? <input aria-label={`Ubicación de cámara ${cameraLabel}`}
-                              maxLength={120} value={camera.location || ''} placeholder="Ej. Acceso principal"
-                              onChange={event => editOptional(bi, ni, ci, 'location', event.target.value)} />
-                            : camera.location
-                              ? <span className="inv-read-cell">{camera.location}</span>
-                              : <span className="inv-empty-val">—</span>}
-                        </td>
-                        <td>
-                          <label className={`active-toggle ${camera.active ? '' : 'active-toggle-off'}`}>
-                            <input type="checkbox" checked={camera.active}
-                              aria-label={`Activa ${cameraLabel}`}
-                              onChange={event => change(next => { next.buildings[bi].nvrs[ni].cameras[ci].active = event.target.checked; })} />
-                            {camera.active ? 'Activa' : 'Inactiva'}
-                          </label>
-                        </td>
-                        <td>
-                          <div className="row-actions">
-                            {editing
-                              ? <button type="button" className="secondary inv-action" onClick={() => finishEdit(camera)}>Listo</button>
-                              : <button type="button" className="secondary inv-action" aria-label={`Editar cámara ${camera.name}`}
-                                onClick={() => beginEdit(camera.id)}>Editar</button>}
-                            <button type="button" className="danger-link danger-link-block"
-                              aria-label={`Eliminar cámara ${cameraLabel}`}
-                              onClick={() => change(next => { next.buildings[bi].nvrs[ni].cameras.splice(ci, 1); })}>Eliminar</button>
-                          </div>
-                        </td>
-                      </tr>;
-                    })}
-                  </tbody>
-                </table>}
-            </section>
-          </>}
-      </>}
-    </fieldset>
-    <footer className="actionbar" aria-label="Guardar cambios del inventario">
-      <div><strong>{dirty ? 'Cambios sin guardar' : 'Sin cambios pendientes'}</strong><p className="muted">Guardar reinicia la captura; conserva el historial.</p></div>
-      <div className="actionbar-actions">
-        <button type="button" className="secondary" disabled={busy || !dirty} onClick={discard}>Descartar cambios</button>
-        <button className="primary" type="submit" disabled={busy || !dirty}>{busy ? 'Guardando…' : 'Guardar inventario'}</button>
-      </div>
-    </footer>
-  </form>;
+              </>
+            )}
+          </div>
+        )}
+      </Sheet>
+
+      <ConfirmDialog
+        open={Boolean(confirm)}
+        title={confirm?.title || ''}
+        description={confirm?.description || ''}
+        confirmLabel={confirm?.confirmLabel || 'Confirmar'}
+        cancelLabel="Cancelar"
+        tone={confirm?.tone || 'danger'}
+        busy={busy}
+        onConfirm={() => {
+          const action = confirm?.onConfirm;
+          setConfirm(null);
+          action?.();
+        }}
+        onCancel={() => setConfirm(null)}
+      />
+    </>
+  );
 }
